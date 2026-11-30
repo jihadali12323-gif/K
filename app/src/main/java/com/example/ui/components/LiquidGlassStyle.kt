@@ -15,8 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -109,11 +107,9 @@ fun CinematicGlassPanel(
                 .clip(shape)
                 .border(width = borderWidth, brush = borderBrush, shape = shape)
     ) {
-        // 1. Live blurred camera backdrop layer processed with Jetpack Compose BlurEffect
+        // 1. Pre-blurred live camera backdrop layer (obsidian fallback when sampling is paused)
         Canvas(
-            modifier =
-                Modifier.matchParentSize()
-                    .blur(radius = blurRadius, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+            modifier = Modifier.matchParentSize()
         ) {
             val bmp = backdrop.blurredBitmap
             val bounds = rootBounds

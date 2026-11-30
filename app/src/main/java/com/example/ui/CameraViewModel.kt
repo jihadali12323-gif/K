@@ -17,6 +17,7 @@ import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.CapturedMedia
 import com.example.model.ColorGradingConfig
+import com.example.model.ColorTintMode
 import com.example.model.DrawerSection
 import com.example.model.FlashMode
 import com.example.model.FocusLockState
@@ -76,6 +77,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     gridStyle = initial.gridStyle,
                     stabilizationMode = initial.defaultStabilization,
                     videoResolution = initial.preferredVideoResolution,
+                    hdrEnabled = initial.defaultHdrEnabled,
                 )
             }
             settingsRepo.settingsFlow.collect { latest ->
@@ -133,6 +135,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             selectedLensId = current.selectedLensId,
             mode = current.mode,
             flashMode = current.flashMode,
+            hdrEnabled = current.hdrEnabled,
             videoResolution = current.videoResolution,
             videoBitrate = current.videoBitrate,
             stabilizationMode = current.stabilizationMode,
@@ -274,11 +277,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setFlashMode(flashMode: FlashMode) {
-        cameraController.setFlashMode(flashMode)
-        if (_uiState.value.isRecording && !_uiState.value.isFrontCamera) {
+        val current = _uiState.value
+        cameraController.setFlashMode(flashMode, hdrEnabled = current.hdrEnabled)
+        if (current.isRecording && !current.isFrontCamera) {
             cameraController.setTorchEnabled(flashMode == FlashMode.ON)
         }
         _uiState.update { it.copy(flashMode = flashMode) }
+    }
+
+    fun toggleHdr() {
+        if (_uiState.value.isRecording || _uiState.value.isCapturing) return
+        val next = !_uiState.value.hdrEnabled
+        _uiState.update { it.copy(hdrEnabled = next) }
+        val modeLabel =
+            if (_uiState.value.mode.isVideoMode) {
+                if (next && _uiState.value.capabilities.supportsHdrVideo10Bit) "10-bit HLG HDR On"
+                else if (next) "HDR Contrast On"
+                else "HDR Off"
+            } else {
+                if (next) "HDR Photo On" else "HDR Off"
+            }
+        showBanner(modeLabel)
     }
 
     fun cycleTimer() {
@@ -435,11 +454,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isFilterEnabled = enabled) }
     }
 
+    fun setColorTintMode(tintMode: ColorTintMode) {
+        _uiState.update {
+            it.copy(
+                isFilterEnabled = true,
+                colorGrading = it.colorGrading.copy(tintMode = tintMode),
+            )
+        }
+    }
+
     fun updateColorGrading(
         tone: Float = _uiState.value.colorGrading.tone,
         warmth: Float = _uiState.value.colorGrading.warmth,
         saturation: Float = _uiState.value.colorGrading.saturation,
         intensity: Float = _uiState.value.colorGrading.intensity,
+        tintMode: ColorTintMode = _uiState.value.colorGrading.tintMode,
+        tintIntensity: Float = _uiState.value.colorGrading.tintIntensity,
     ) {
         _uiState.update {
             it.copy(
@@ -450,6 +480,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         warmth = warmth.coerceIn(-1f, 1f),
                         saturation = saturation.coerceIn(-1f, 1f),
                         intensity = intensity.coerceIn(0f, 1f),
+                        tintMode = tintMode,
+                        tintIntensity = tintIntensity.coerceIn(0f, 1f),
                     ),
             )
         }
@@ -515,8 +547,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraController.zoomController.setZoomRatioImmediate(ratio)
     }
 
-    fun dragZoomBy(dragPx: Float): Float =
-        cameraController.zoomController.dragByOctaveDelta(dragPx)
+    fun dragZoomBy(dragPx: Float, pixelsPerOctave: Float = 215f): Float =
+        cameraController.zoomController.dragByOctaveDelta(dragPx, pixelsPerOctave)
 
     fun animateZoomTo(targetRatio: Float) {
         cameraController.zoomController.animateZoomTo(viewModelScope, targetRatio)
@@ -538,7 +570,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         zoomDialCollapseJob?.cancel()
         zoomDialCollapseJob =
             viewModelScope.launch {
-                delay(1800L)
+                delay(2200L)
                 _uiState.update { it.copy(isZoomDialExpanded = false) }
             }
     }
@@ -730,6 +762,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                     portraitAperture = current.portraitAperture,
                                     focusNormX = current.portraitFocalPoint.normalizedX,
                                     focusNormY = current.portraitFocalPoint.normalizedY,
+                                    hdrEnabled = current.hdrEnabled,
                                     jpegQuality = current.appSettings.photoQualityPercent,
                                     saveLocation = current.appSettings.saveLocation,
                                     isoLabel = isoTag,
@@ -897,6 +930,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     isFilterEnabled = current.isFilterEnabled,
                     mode = CameraMode.PHOTO,
                     portraitLighting = current.portraitLighting,
+                    hdrEnabled = current.hdrEnabled,
                     jpegQuality = current.appSettings.photoQualityPercent,
                     saveLocation = current.appSettings.saveLocation,
                 )
@@ -1041,6 +1075,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAppTheme(theme: AppThemeOption) {
         viewModelScope.launch { settingsRepo.setAppTheme(theme) }
+    }
+
+    fun updateDefaultHdrEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(hdrEnabled = enabled) }
+        viewModelScope.launch { settingsRepo.setDefaultHdrEnabled(enabled) }
     }
 
     private fun showBanner(message: String) {

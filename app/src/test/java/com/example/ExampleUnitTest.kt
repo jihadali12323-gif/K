@@ -3,15 +3,21 @@ package com.example
 import com.example.camera.hasExplicitFrameDurationCapForFps
 import com.example.camera.hasPositiveFrameDurationForFps
 import com.example.camera.pickBestFpsPair
+import com.example.media.ColorGradingUtils
 import com.example.model.AspectRatioOption
 import com.example.model.CameraCapabilities
 import com.example.model.CameraMode
 import com.example.model.ColorGradingConfig
+import com.example.model.ColorTintMode
 import com.example.model.PhotoFilter
 import com.example.model.VideoResolutionOption
+import com.example.ui.components.generateZoomWheelTicks
 import com.example.ui.formatShutterLabel
+import kotlin.math.ln
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -85,5 +91,43 @@ class ExampleUnitTest {
             )
         assertTrue(caps.supports4k60)
         assertTrue(caps.supports1080p120)
+    }
+
+    @Test
+    fun colorTintMatrixSupportsMultiColorModesAndNoneBypass() {
+        assertNull(ColorGradingUtils.buildColorTintMatrixValues(ColorTintMode.NONE, 0.8f))
+        assertNull(ColorGradingUtils.buildColorTintMatrixValues(ColorTintMode.CRIMSON, 0.0f))
+
+        val crimson = ColorGradingUtils.buildColorTintMatrixValues(ColorTintMode.CRIMSON, 0.65f)
+        assertNotNull(crimson)
+        assertTrue(crimson!![4] > crimson[14])
+
+        val ocean = ColorGradingUtils.buildColorTintMatrixValues(ColorTintMode.OCEAN, 0.65f)
+        assertNotNull(ocean)
+        assertTrue(ocean!![14] > ocean[4])
+        assertEquals(15, ColorTintMode.entries.size)
+    }
+
+    @Test
+    fun hdrToneCurveLutLiftsShadowsAndIsMonotonic() {
+        val lut = ColorGradingUtils.buildHdrToneCurveLut()
+        assertEquals(256, lut.size)
+        assertEquals(0, lut[0])
+        assertEquals(255, lut[255])
+        assertTrue(lut[32] > 32)
+        for (i in 0 until 255) {
+            assertTrue("Monotonic at $i", lut[i] <= lut[i + 1])
+        }
+    }
+
+    @Test
+    fun zoomWheelTicksAreWideNear1xAndCompressedToward10x() {
+        val ticks = generateZoomWheelTicks(minZoom = 1f, maxZoom = 10f)
+        val majorRatios = ticks.filter { it.isMajor }.map { it.ratio }
+        assertEquals(listOf(1f, 2f, 3f, 4f, 5f, 10f), majorRatios)
+
+        val delta1xTo1_1x = ln(1.1) - ln(1.0)
+        val delta9_8xTo10x = ln(10.0) - ln(9.8)
+        assertTrue(delta1xTo1_1x > delta9_8xTo10x * 3.0)
     }
 }

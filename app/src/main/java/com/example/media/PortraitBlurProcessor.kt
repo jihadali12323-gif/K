@@ -315,17 +315,17 @@ object PortraitBlurProcessor {
      */
     fun createGlassBackdropBlur(source: Bitmap): ImageBitmap? {
         if (source.width <= 0 || source.height <= 0) return null
-        val targetW = 112
+        val targetW = 76
         val targetH =
-            ((targetW.toFloat() / source.width) * source.height).roundToInt().coerceIn(72, 224)
+            ((targetW.toFloat() / source.width) * source.height).roundToInt().coerceIn(52, 160)
         val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
         val blurred =
             smoothOpticalBlur(
                 source = scaled,
-                radiusX = 11,
-                radiusY = 11,
-                passes = 3,
-                highlightBloom = 0.22f,
+                radiusX = 8,
+                radiusY = 8,
+                passes = 2,
+                highlightBloom = 0.18f,
             )
         if (scaled !== source && scaled !== blurred) {
             scaled.recycle()
@@ -358,46 +358,59 @@ object PortraitBlurProcessor {
     }
 
     /**
-     * Composites optical depth-of-field bokeh onto a captured full-resolution portrait bitmap.
+     * Precomputes downscaled bokeh layer so full-resolution source bitmap can be recycled before compositing.
+     */
+    fun prepareStyledBlurBitmap(
+        source: Bitmap,
+        aperture: Float,
+        style: PortraitBlurStyle,
+        focusNormX: Float,
+        focusNormY: Float,
+    ): Bitmap? {
+        val strength = apertureToStrength(aperture)
+        if (strength < 0.04f) return null
+        return generateStyledBlurBitmap(
+            source = source,
+            strength = strength,
+            style = style,
+            focusNormX = focusNormX,
+            focusNormY = focusNormY,
+            highQuality = true,
+        )
+    }
+
+    /**
+     * Composites optical depth-of-field bokeh onto a captured full-resolution portrait bitmap
+     * using [canvas.saveLayer] so no duplicate full-resolution ARGB_8888 backing bitmap is leaked.
      */
     fun applyPortraitBokehToCanvas(
         canvas: Canvas,
-        source: Bitmap,
-        aperture: Float,
+        width: Int,
+        height: Int,
+        precomputedBlur: Bitmap?,
         style: PortraitBlurStyle,
         focusNormX: Float,
         focusNormY: Float,
         lighting: PortraitLighting,
         paint: Paint,
     ) {
-        val strength = apertureToStrength(aperture)
-        val w = source.width
-        val h = source.height
+        val w = width
+        val h = height
         val cx = w * focusNormX.coerceIn(0.12f, 0.88f)
         val cy = h * focusNormY.coerceIn(0.12f, 0.85f)
 
-        if (strength >= 0.04f) {
-            val blurredSmall =
-                generateStyledBlurBitmap(
-                    source = source,
-                    strength = strength,
-                    style = style,
-                    focusNormX = focusNormX,
-                    focusNormY = focusNormY,
-                    highQuality = true,
-                )
-
-            val blurredLayer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val blurCanvas = Canvas(blurredLayer)
-            blurCanvas.drawBitmap(
-                blurredSmall,
+        if (precomputedBlur != null) {
+            @Suppress("DEPRECATION")
+            val saveCount = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+            canvas.drawBitmap(
+                precomputedBlur,
                 null,
                 Rect(0, 0, w, h),
                 Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                     colorFilter = paint.colorFilter
                 },
             )
-            blurredSmall.recycle()
+            precomputedBlur.recycle()
 
             val maskPaint =
                 Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -448,10 +461,8 @@ object PortraitBlurProcessor {
                             gradient
                         }
                 }
-            blurCanvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
-
-            canvas.drawBitmap(blurredLayer, 0f, 0f, null)
-            blurredLayer.recycle()
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
+            canvas.restoreToCount(saveCount)
         }
 
         // Apply Studio / Contour / Stage / High-Key backdrop lighting falloff

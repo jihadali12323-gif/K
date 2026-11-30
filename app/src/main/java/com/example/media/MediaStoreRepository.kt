@@ -1,5 +1,6 @@
 package com.example.media
 
+import android.app.ActivityManager
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -89,6 +90,30 @@ class MediaStoreRepository(private val context: Context) {
         return values to MediaStore.Images.Media.EXTERNAL_CONTENT_URI
     }
 
+    private val isLowRamDevice: Boolean by lazy {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        (am?.isLowRamDevice == true) || Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L
+    }
+
+    private fun decodeJpegSafeForMemory(bytes: ByteArray): Bitmap {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        val rawW = boundsOpts.outWidth.coerceAtLeast(1)
+        val rawH = boundsOpts.outHeight.coerceAtLeast(1)
+        val maxDim = if (isLowRamDevice) 2560 else 4096
+        var sampleSize = 1
+        while ((rawW / sampleSize) > maxDim || (rawH / sampleSize) > maxDim) {
+            sampleSize *= 2
+        }
+        val decodeOpts =
+            BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            ?: throw IOException("Failed to decode captured JPEG frame")
+    }
+
     suspend fun saveCapturedPhoto(
         imageProxy: ImageProxy,
         isFrontCamera: Boolean,
@@ -102,6 +127,7 @@ class MediaStoreRepository(private val context: Context) {
         portraitAperture: Float = 2.4f,
         focusNormX: Float = 0.5f,
         focusNormY: Float = 0.43f,
+        hdrEnabled: Boolean = false,
         jpegQuality: Int = 95,
         saveLocation: SaveLocationOption = SaveLocationOption.ZOOMIFY_PRO,
         isoLabel: String? = null,
@@ -113,9 +139,7 @@ class MediaStoreRepository(private val context: Context) {
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
 
-                val decoded =
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        ?: throw IOException("Failed to decode captured JPEG frame")
+                val decoded = decodeJpegSafeForMemory(bytes)
 
                 val rotation = imageProxy.imageInfo.rotationDegrees
                 val matrix =
@@ -162,8 +186,10 @@ class MediaStoreRepository(private val context: Context) {
                         portraitAperture = portraitAperture,
                         focusNormX = focusNormX,
                         focusNormY = focusNormY,
+                        hdrEnabled = hdrEnabled,
+                        recycleSourceAfterConsume = true,
                     )
-                if (styledBitmap !== croppedBitmap) {
+                if (styledBitmap !== croppedBitmap && !croppedBitmap.isRecycled) {
                     croppedBitmap.recycle()
                 }
 
@@ -222,7 +248,7 @@ class MediaStoreRepository(private val context: Context) {
                     timestampMs = timestamp,
                     width = contentValues.getAsInteger(MediaStore.Images.Media.WIDTH) ?: 0,
                     height = contentValues.getAsInteger(MediaStore.Images.Media.HEIGHT) ?: 0,
-                    modeLabel = mode.name,
+                    modeLabel = if (hdrEnabled) "HDR ${mode.name}" else mode.name,
                     mimeType = "image/jpeg",
                     relativePath = saveLocation.imageRelativePath,
                     isoLabel = isoLabel,
@@ -242,6 +268,7 @@ class MediaStoreRepository(private val context: Context) {
         portraitAperture: Float = 2.4f,
         focusNormX: Float = 0.5f,
         focusNormY: Float = 0.43f,
+        hdrEnabled: Boolean = false,
         jpegQuality: Int = 95,
         saveLocation: SaveLocationOption = SaveLocationOption.ZOOMIFY_PRO,
     ): Result<CapturedMedia> =
@@ -259,8 +286,10 @@ class MediaStoreRepository(private val context: Context) {
                         portraitAperture = portraitAperture,
                         focusNormX = focusNormX,
                         focusNormY = focusNormY,
+                        hdrEnabled = hdrEnabled,
+                        recycleSourceAfterConsume = true,
                     )
-                if (styledBitmap !== bitmap) {
+                if (styledBitmap !== bitmap && !bitmap.isRecycled) {
                     bitmap.recycle()
                 }
 
@@ -648,6 +677,8 @@ class MediaStoreRepository(private val context: Context) {
         portraitAperture: Float,
         focusNormX: Float,
         focusNormY: Float,
+        hdrEnabled: Boolean,
+        recycleSourceAfterConsume: Boolean,
     ): Bitmap {
         val combinedMatrix =
             ColorGradingUtils.buildCombinedColorMatrix(
@@ -658,30 +689,60 @@ class MediaStoreRepository(private val context: Context) {
                 isFilterEnabled = isFilterEnabled,
             )
         val needsPortraitEffect = mode == CameraMode.PORTRAIT
-        if (combinedMatrix == null && !needsPortraitEffect) {
+        if (combinedMatrix == null && !needsPortraitEffect && !hdrEnabled) {
             return source
         }
 
-        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val w = source.width
+        val h = source.height
+        val precomputedBlur =
+            if (needsPortraitEffect) {
+                PortraitBlurProcessor.prepareStyledBlurBitmap(
+                    source = source,
+                    aperture = portraitAperture,
+                    style = portraitBlurStyle,
+                    focusNormX = focusNormX,
+                    focusNormY = focusNormY,
+                )
+            } else {
+                null
+            }
 
-        if (combinedMatrix != null) {
-            paint.colorFilter = ColorMatrixColorFilter(combinedMatrix)
+        val out: Bitmap
+        if (combinedMatrix == null && !needsPortraitEffect && hdrEnabled && source.isMutable) {
+            out = source
+        } else {
+            out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            if (combinedMatrix != null) {
+                paint.colorFilter = ColorMatrixColorFilter(combinedMatrix)
+            }
+            canvas.drawBitmap(source, 0f, 0f, paint)
+
+            if (recycleSourceAfterConsume && out !== source && !source.isRecycled) {
+                source.recycle()
+            }
+
+            if (needsPortraitEffect) {
+                PortraitBlurProcessor.applyPortraitBokehToCanvas(
+                    canvas = canvas,
+                    width = w,
+                    height = h,
+                    precomputedBlur = precomputedBlur,
+                    style = portraitBlurStyle,
+                    focusNormX = focusNormX,
+                    focusNormY = focusNormY,
+                    lighting = portraitLighting,
+                    paint = paint,
+                )
+            } else {
+                precomputedBlur?.recycle()
+            }
         }
-        canvas.drawBitmap(source, 0f, 0f, paint)
 
-        if (mode == CameraMode.PORTRAIT) {
-            PortraitBlurProcessor.applyPortraitBokehToCanvas(
-                canvas = canvas,
-                source = source,
-                aperture = portraitAperture,
-                style = portraitBlurStyle,
-                focusNormX = focusNormX,
-                focusNormY = focusNormY,
-                lighting = portraitLighting,
-                paint = paint,
-            )
+        if (hdrEnabled) {
+            ColorGradingUtils.applyHdrEnhancementInPlace(out)
         }
 
         return out

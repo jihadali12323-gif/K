@@ -66,6 +66,7 @@ fun SettingsScreen(
     onDefaultCameraSelected: (Boolean) -> Unit,
     onDefaultStabSelected: (VideoStabilizationMode) -> Unit,
     onSaveLocationSelected: (SaveLocationOption) -> Unit,
+    onDefaultHdrChanged: (Boolean) -> Unit,
     onShutterSoundChanged: (Boolean) -> Unit,
     onTimerSoundChanged: (Boolean) -> Unit,
     onThemeSelected: (AppThemeOption) -> Unit,
@@ -148,6 +149,15 @@ fun SettingsScreen(
                     accent = accent,
                     onSelect = onSaveLocationSelected,
                 )
+
+                SettingToggleRow(
+                    title = stringResource(R.string.settings_default_hdr),
+                    subtitle = "Apply HDR highlight recovery & shadow lift on HD/4K captures",
+                    checked = settings.defaultHdrEnabled,
+                    accent = accent,
+                    tag = "setting_default_hdr",
+                    onCheckedChange = onDefaultHdrChanged,
+                )
             }
 
             // Section 2: Video & Stabilization (strictly hardware-validated options)
@@ -227,6 +237,14 @@ fun SettingsScreen(
                 HardwareDiagRow("Manual ISO / Shutter", if (caps.supportsManualSensor) "Supported" else "Auto Only")
                 HardwareDiagRow("Manual Focus (MF)", if (caps.minFocusDistanceDiopters > 0f) "Supported" else "Fixed / AF Only")
                 HardwareDiagRow("RAW DNG Capture", if (caps.supportsRawCapture) "Supported" else "JPEG Only")
+                HardwareDiagRow(
+                    "HDR Photo Mode",
+                    if (caps.supportsHdrSceneMode) "Hardware + Tone HDR" else "Tone-Mapped HDR",
+                )
+                HardwareDiagRow(
+                    "10-bit HLG HDR Video",
+                    if (caps.supportsHdrVideo10Bit) "Supported" else "Standard SDR",
+                )
                 HardwareDiagRow("4K UHD Video", if (caps.supports4k) "Supported" else "Up to 1080p/720p")
                 HardwareDiagRow("4K 60 FPS Video", if (caps.supports4k60) "Supported" else "Unavailable on sensor")
                 HardwareDiagRow("1080P 120 FPS Video", if (caps.supports1080p120) "Supported" else "Unavailable on sensor")

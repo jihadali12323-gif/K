@@ -66,10 +66,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -79,7 +76,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -89,8 +85,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -101,12 +95,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.CameraMode
@@ -117,15 +108,52 @@ import com.example.ui.theme.CameraBlack
 import com.example.ui.theme.CameraGlassBorder
 import com.example.ui.theme.CameraRed
 import com.example.ui.theme.CameraTextPrimary
-import com.example.ui.theme.CameraTextSecondary
 import com.example.ui.theme.LocalAccentColor
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 private const val DEGREES_PER_OCTAVE = 22f
+private val ZOOM_WHEEL_SAGITTA = 48.dp
+
+data class ZoomWheelTick(
+    val ratio: Float,
+    val isMajor: Boolean,
+)
+
+internal fun generateZoomWheelTicks(minZoom: Float, maxZoom: Float): List<ZoomWheelTick> {
+    val safeMin = minZoom.coerceAtLeast(0.5f)
+    val safeMax = maxZoom.coerceAtLeast(safeMin + 0.5f)
+    val minTenths = (safeMin * 10f).roundToInt()
+    val maxTenths = (safeMax * 10f).roundToInt()
+
+    return buildList {
+        for (t in minTenths..maxTenths) {
+            val include =
+                when {
+                    t <= 50 -> true
+                    t <= 100 -> t % 2 == 0 || t == maxTenths
+                    else -> t % 5 == 0 || t == maxTenths
+                }
+            if (!include) continue
+            val isMajor =
+                t == 5 ||
+                    t == 10 ||
+                    t == 20 ||
+                    t == 30 ||
+                    t == 40 ||
+                    t == 50 ||
+                    t == 100 ||
+                    t == 150 ||
+                    t == 200 ||
+                    t == maxTenths
+            add(ZoomWheelTick(ratio = t / 10f, isMajor = isMajor))
+        }
+    }
+}
 
 private class LiquidGlassDomeShape(private val sagitta: Dp) : Shape {
     override fun createOutline(
@@ -163,7 +191,7 @@ private class LiquidGlassDomeShape(private val sagitta: Dp) : Shape {
 @Composable
 fun LiquidGlassZoomDeck(
     uiState: CameraUiState,
-    onZoomDragDelta: (Float) -> Float,
+    onZoomDragDelta: (Float, Float) -> Float,
     onZoomPresetSelected: (Float) -> Unit,
     onZoomDragStart: () -> Unit,
     onZoomDragEnd: () -> Unit,
@@ -199,7 +227,7 @@ fun LiquidGlassZoomDeck(
     val isExpanded = uiState.isZoomDialExpanded
     val sagittaDp by
         animateDpAsState(
-            targetValue = if (isExpanded) 78.dp else 0.dp,
+            targetValue = if (isExpanded) ZOOM_WHEEL_SAGITTA else 0.dp,
             animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
             label = "domeSagitta",
         )
@@ -212,10 +240,11 @@ fun LiquidGlassZoomDeck(
 
     val domeShape = remember(sagittaDp) { LiquidGlassDomeShape(sagittaDp.coerceAtLeast(8.dp)) }
     val domeTopOffsetDp =
-        with(density) { headerHeightPx.toDp() } + if (isExpanded) 6.dp else 10.dp
+        with(density) { headerHeightPx.toDp() } + if (isExpanded) 4.dp else 10.dp
+    val pixelsPerOctave = remember(density) { with(density) { 112.dp.toPx() } }
 
     val handleZoomDragDelta: (Float) -> Unit = { dragAmount ->
-        val nextOctave = onZoomDragDelta(dragAmount)
+        val nextOctave = onZoomDragDelta(dragAmount, pixelsPerOctave)
         val bucket = (nextOctave * 8f).toInt()
         if (bucket != lastHapticBucket) {
             lastHapticBucket = bucket
@@ -260,81 +289,27 @@ fun LiquidGlassZoomDeck(
                     }
                 }
         ) {
-            // Crystalline Blurry Liquid Glass Dome: blooms smoothly when sliding horizontally on zoom
+            // Compact dark smoky translucent dome matching the curved zoom wheel (zero live blur for 60-120Hz fluidity)
             if (domeAlpha > 0.01f) {
-                val backdrop = LocalGlassBackdrop.current
-                var domeBounds by remember { mutableStateOf<Rect?>(null) }
                 Box(
                     modifier =
-                        Modifier.matchParentSize()
+                        Modifier.align(Alignment.TopCenter)
+                            .matchParentSize()
                             .padding(top = domeTopOffsetDp)
-                            .onGloballyPositioned { coords ->
-                                domeBounds = coords.boundsInRoot()
-                            }
+                            .widthIn(max = 338.dp)
                             .graphicsLayer { alpha = domeAlpha }
                             .clip(domeShape)
                 ) {
-                    // Blurred live camera backdrop behind the dome (Compose blur filter)
                     Box(
                         modifier =
                             Modifier.fillMaxSize()
-                                .blur(
-                                    radius = 24.dp,
-                                    edgeTreatment = BlurredEdgeTreatment.Rectangle,
-                                )
-                                .drawBehind {
-                                    val bmp = backdrop.blurredBitmap
-                                    val b = domeBounds
-                                    if (bmp != null &&
-                                        b != null &&
-                                        backdrop.rootWidthPx > 1f &&
-                                        backdrop.rootHeightPx > 1f &&
-                                        b.width > 1f &&
-                                        b.height > 1f
-                                    ) {
-                                        val sx = bmp.width.toFloat() / backdrop.rootWidthPx
-                                        val sy = bmp.height.toFloat() / backdrop.rootHeightPx
-                                        val srcW = (b.width * sx * 0.90f).roundToInt().coerceIn(2, bmp.width)
-                                        val srcH = (b.height * sy * 0.90f).roundToInt().coerceIn(2, bmp.height)
-                                        val cx = (b.left + b.width * 0.5f) * sx
-                                        val cy = (b.top + b.height * 0.5f) * sy
-                                        val srcX =
-                                            (cx - srcW * 0.5f)
-                                                .roundToInt()
-                                                .coerceIn(0, (bmp.width - srcW).coerceAtLeast(0))
-                                        val srcY =
-                                            (cy - srcH * 0.5f)
-                                                .roundToInt()
-                                                .coerceIn(0, (bmp.height - srcH).coerceAtLeast(0))
-                                        drawImage(
-                                            image = bmp,
-                                            srcOffset = IntOffset(srcX, srcY),
-                                            srcSize = IntSize(srcW, srcH),
-                                            dstOffset = IntOffset.Zero,
-                                            dstSize =
-                                                IntSize(
-                                                    size.width.roundToInt().coerceAtLeast(1),
-                                                    size.height.roundToInt().coerceAtLeast(1),
-                                                ),
-                                            alpha = 0.95f,
-                                        )
-                                    } else {
-                                        drawRect(color = Color(0x960D1119))
-                                    }
-                                }
-                    )
-
-                    // Semi-transparent obsidian tint + subtle frosted bevel sheen + hairline specular arc
-                    Box(
-                        modifier =
-                            Modifier.fillMaxSize()
-                                .background(LiquidGlassBackdropTint)
+                                .background(Color(0xC216181D))
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to Color(0x28FFFFFF),
-                                        0.26f to Color(0x0EFFFFFF),
-                                        0.72f to Color(0x08FFFFFF),
-                                        1.0f to Color(0x2204060A),
+                                        0.0f to Color(0x1EFFFFFF),
+                                        0.28f to Color(0x06FFFFFF),
+                                        0.80f to Color.Transparent,
+                                        1.0f to Color(0x2804060A),
                                     )
                                 )
                     )
@@ -353,19 +328,6 @@ fun LiquidGlassZoomDeck(
                                 .toFloat()
                         val sweep = endAngle - startAngle
 
-                        drawCircle(
-                            brush =
-                                Brush.radialGradient(
-                                    0f to Color(0x20FFFFFF),
-                                    0.65f to Color(0x08FFFFFF),
-                                    1f to Color.Transparent,
-                                    center = Offset(halfW, s * 0.35f),
-                                    radius = halfW * 0.72f,
-                                ),
-                            center = Offset(halfW, s * 0.35f),
-                            radius = halfW * 0.72f,
-                        )
-
                         val rimPath =
                             Path().apply {
                                 arcTo(
@@ -379,13 +341,13 @@ fun LiquidGlassZoomDeck(
                             path = rimPath,
                             brush =
                                 Brush.horizontalGradient(
-                                    0.0f to Color(0x18FFFFFF),
-                                    0.32f to Color(0x52FFFFFF),
-                                    0.50f to Color(0x78FFFFFF),
-                                    0.68f to Color(0x52FFFFFF),
-                                    1.0f to Color(0x18FFFFFF),
+                                    0.0f to Color(0x14FFFFFF),
+                                    0.30f to Color(0x42FFFFFF),
+                                    0.50f to Color(0x64FFFFFF),
+                                    0.70f to Color(0x42FFFFFF),
+                                    1.0f to Color(0x14FFFFFF),
                                 ),
-                            style = Stroke(width = 1.05.dp.toPx(), cap = StrokeCap.Round),
+                            style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
                 }
@@ -398,7 +360,7 @@ fun LiquidGlassZoomDeck(
                 // Unified persistent horizontal drag surface across pill + curved arc wheel
                 Column(
                     modifier =
-                        Modifier.fillMaxWidth().pointerInput(minZ, maxZ) {
+                        Modifier.fillMaxWidth().pointerInput(minZ, maxZ, pixelsPerOctave) {
                             detectHorizontalDragGestures(
                                 onDragStart = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -422,17 +384,14 @@ fun LiquidGlassZoomDeck(
                             if (expanded) {
                                 Box(
                                     modifier =
-                                        Modifier.liquidGlassSurface(
-                                                shape = RoundedCornerShape(18.dp),
-                                                cornerRadius = 18.dp,
-                                            )
+                                        Modifier.clip(RoundedCornerShape(14.dp))
                                             .clickable {
                                                 haptic.performHapticFeedback(
                                                     HapticFeedbackType.TextHandleMove
                                                 )
                                                 onToggleDial(false)
                                             }
-                                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                                            .padding(horizontal = 14.dp, vertical = 2.dp)
                                             .testTag("zoom_apex_readout"),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -442,7 +401,7 @@ fun LiquidGlassZoomDeck(
                                             MaterialTheme.typography.titleMedium.copy(
                                                 shadow = LiquidTextShadow
                                             ),
-                                        fontSize = 18.sp,
+                                        fontSize = 19.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = accent,
                                     )
@@ -468,7 +427,7 @@ fun LiquidGlassZoomDeck(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(if (isExpanded) 6.dp else 10.dp))
+                    Spacer(modifier = Modifier.height(if (isExpanded) 4.dp else 10.dp))
 
                     AnimatedVisibility(
                         visible = isExpanded,
@@ -479,7 +438,10 @@ fun LiquidGlassZoomDeck(
                             zoomRatio = uiState.zoomRatio,
                             minZoom = minZ,
                             maxZoom = maxZ,
-                            modifier = Modifier.fillMaxWidth().height(98.dp),
+                            modifier =
+                                Modifier.widthIn(max = 338.dp)
+                                    .fillMaxWidth()
+                                    .height(86.dp),
                         )
                     }
                 }
@@ -920,6 +882,12 @@ private fun CompactLiquidZoomPill(
     }
 }
 
+private data class ZoomArcLabel(
+    val ratio: Float,
+    val label: String,
+    val focalMm: String?,
+)
+
 @Composable
 private fun CurvedZoomArcSlider(
     zoomRatio: Float,
@@ -931,9 +899,6 @@ private fun CurvedZoomArcSlider(
     val density = LocalDensity.current
     val wheelCd = stringResource(R.string.cd_zoom_wheel)
 
-    // Crisp, direct visual tracking without secondary spring lag (ZoomController handles fluid interpolation)
-    val smoothZoom = zoomRatio
-
     val numberPaint =
         remember(density) {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -941,30 +906,41 @@ private fun CurvedZoomArcSlider(
                 textAlign = Paint.Align.CENTER
                 textSize = with(density) { 12.sp.toPx() }
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                setShadowLayer(4f, 0f, 1.5f, android.graphics.Color.argb(145, 0, 0, 0))
+                setShadowLayer(3f, 0f, 1f, android.graphics.Color.argb(145, 0, 0, 0))
             }
         }
     val mmPaint =
         remember(density) {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb(210, 255, 255, 255)
+                color = android.graphics.Color.argb(175, 225, 228, 232)
                 textAlign = Paint.Align.CENTER
-                textSize = with(density) { 10.sp.toPx() }
+                textSize = with(density) { 9.5.sp.toPx() }
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-                setShadowLayer(4f, 0f, 1.5f, android.graphics.Color.argb(145, 0, 0, 0))
+                setShadowLayer(3f, 0f, 1f, android.graphics.Color.argb(145, 0, 0, 0))
             }
         }
 
-    val majorStops =
+    val ticks = remember(minZoom, maxZoom) { generateZoomWheelTicks(minZoom, maxZoom) }
+    val arcLabels =
         remember(minZoom, maxZoom) {
             buildList {
-                if (minZoom <= 0.7f) add(0.5f)
-                add(1f)
-                if (maxZoom >= 2f) add(2f)
-                if (maxZoom >= 3f && maxZoom < 5f) add(3f)
-                if (maxZoom >= 5f) add(5f)
-                if (maxZoom >= 8f && maxZoom < 10f) add(8f)
-                if (maxZoom >= 10f) add(10f)
+                if (minZoom <= 0.7f) {
+                    add(ZoomArcLabel(0.5f, "0.5", "13 mm"))
+                }
+                add(ZoomArcLabel(1f, "1", "26 mm"))
+                if (maxZoom >= 2f) {
+                    add(ZoomArcLabel(2f, "2", "52 mm"))
+                }
+                when {
+                    maxZoom >= 10f -> {
+                        add(ZoomArcLabel(10f, "10", null))
+                        if (maxZoom >= 15f) add(ZoomArcLabel(15f, "15", null))
+                        if (maxZoom >= 20f) add(ZoomArcLabel(20f, "20", null))
+                    }
+                    maxZoom > 2.3f -> {
+                        add(ZoomArcLabel(maxZoom, formatZoomLabel(maxZoom), null))
+                    }
+                }
             }
         }
 
@@ -976,89 +952,73 @@ private fun CurvedZoomArcSlider(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
-            val sagitta = 78.dp.toPx()
+            val sagitta = ZOOM_WHEEL_SAGITTA.toPx()
             val halfW = w / 2f
             val radius = (halfW * halfW + sagitta * sagitta) / (2f * sagitta)
             val cx = halfW
             val cy = radius
 
-            val currentOctave = ln(smoothZoom.coerceAtLeast(0.1f)) / ln(2f)
-            val minOctave = ln(minZoom) / ln(2f)
-            val maxOctave = ln(maxZoom) / ln(2f)
+            val currentOctave = ln(zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
+            val maxVisibleAngle = 41f
 
-            val stepOctave = 1f / 12f
-            var o = (minOctave * 12f).toInt()
-            val endO = (maxOctave * 12f).toInt()
-            while (o <= endO) {
-                val tickOctave = o * stepOctave
+            // Linear ratio ticks projected onto logarithmic arc angles -> wide 1x–2x, compact 5x–10x
+            ticks.forEach { tick ->
+                val tickOctave = ln(tick.ratio) / ln(2f)
                 val deltaAngle = (tickOctave - currentOctave) * DEGREES_PER_OCTAVE
-                if (abs(deltaAngle) <= 36f) {
-                    val edgeAlpha = (1f - (abs(deltaAngle) / 36f).pow(2)).coerceIn(0f, 1f)
-                    val isMajor = o % 6 == 0
+                if (abs(deltaAngle) <= maxVisibleAngle) {
+                    val edgeAlpha =
+                        (1f - (abs(deltaAngle) / maxVisibleAngle).pow(2)).coerceIn(0f, 1f)
                     val tickOuter = radius - 3.dp.toPx()
-                    val tickInner = radius - (if (isMajor) 14.dp.toPx() else 9.dp.toPx())
+                    val tickInner = radius - (if (tick.isMajor) 13.5.dp.toPx() else 9.dp.toPx())
 
                     rotate(degrees = deltaAngle, pivot = Offset(cx, cy)) {
                         drawLine(
                             color =
                                 Color.White.copy(
-                                    alpha = (if (isMajor) 0.94f else 0.52f) * edgeAlpha
+                                    alpha = (if (tick.isMajor) 0.96f else 0.48f) * edgeAlpha
                                 ),
                             start = Offset(cx, cy - tickOuter),
                             end = Offset(cx, cy - tickInner),
-                            strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                            strokeWidth = if (tick.isMajor) 1.6.dp.toPx() else 0.95.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
                     }
                 }
-                o++
             }
 
-            majorStops.forEach { stop ->
-                val stopOctave = ln(stop) / ln(2f)
+            arcLabels.forEach { stop ->
+                val stopOctave = ln(stop.ratio) / ln(2f)
                 val deltaAngle = (stopOctave - currentOctave) * DEGREES_PER_OCTAVE
-                if (abs(deltaAngle) <= 34f) {
-                    val edgeAlpha = (1f - (abs(deltaAngle) / 34f).pow(2)).coerceIn(0f, 1f)
-                    val isNearCenter = abs(stop - smoothZoom) < 0.08f
+                if (abs(deltaAngle) <= maxVisibleAngle) {
+                    val edgeAlpha =
+                        (1f - (abs(deltaAngle) / maxVisibleAngle).pow(2)).coerceIn(0f, 1f)
 
                     rotate(degrees = deltaAngle, pivot = Offset(cx, cy)) {
-                        drawLine(
-                            color =
-                                (if (isNearCenter) accent else Color.White).copy(
-                                    alpha = 0.95f * edgeAlpha
-                                ),
-                            start = Offset(cx, cy - (radius - 2.dp.toPx())),
-                            end = Offset(cx, cy - (radius - 15.dp.toPx())),
-                            strokeWidth = 1.8.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-
                         numberPaint.alpha = (255 * edgeAlpha).toInt()
-                        mmPaint.alpha = (210 * edgeAlpha).toInt()
-
-                        val stopText = formatZoomLabel(stop)
-                        val focalMm = "${(stop * 26f).toInt()} mm"
                         drawContext.canvas.nativeCanvas.drawText(
-                            stopText,
+                            stop.label,
                             cx,
-                            cy - (radius - 31.dp.toPx()),
+                            cy - (radius - 26.dp.toPx()),
                             numberPaint,
                         )
-                        drawContext.canvas.nativeCanvas.drawText(
-                            focalMm,
-                            cx,
-                            cy - (radius - 45.dp.toPx()),
-                            mmPaint,
-                        )
+                        stop.focalMm?.let { mmText ->
+                            mmPaint.alpha = (190 * edgeAlpha).toInt()
+                            drawContext.canvas.nativeCanvas.drawText(
+                                mmText,
+                                cx,
+                                cy - (radius - 39.dp.toPx()),
+                                mmPaint,
+                            )
+                        }
                     }
                 }
             }
 
-            // Fixed indicator needle at top-center apex
+            // Fixed gold needle at the top-center apex overlapping the apex ticks
             drawLine(
                 color = accent,
-                start = Offset(cx, 1.dp.toPx()),
-                end = Offset(cx, 16.dp.toPx()),
+                start = Offset(cx, 1.5.dp.toPx()),
+                end = Offset(cx, 15.5.dp.toPx()),
                 strokeWidth = 2.4.dp.toPx(),
                 cap = StrokeCap.Round,
             )

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.HdrOn
 import androidx.compose.material.icons.rounded.RawOn
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -90,6 +91,7 @@ fun ProDrawerTray(
     onAspectRatioClick: () -> Unit,
     onToggleGrid: () -> Unit,
     onToggleLevel: () -> Unit,
+    onToggleHdr: () -> Unit,
     onToggleRawCapture: () -> Unit,
     onSelectLens: (CameraLensOption) -> Unit,
     onSelectPhotoResolution: (PhotoResolutionOption) -> Unit,
@@ -181,6 +183,15 @@ fun ProDrawerTray(
                     accent = accent,
                     tag = "drawer_level_chip",
                     onClick = onToggleLevel,
+                )
+
+                DrawerControlChip(
+                    icon = Icons.Rounded.HdrOn,
+                    label = stringResource(R.string.label_hdr),
+                    isActive = uiState.hdrEnabled,
+                    accent = accent,
+                    tag = "drawer_hdr_chip",
+                    onClick = onToggleHdr,
                 )
 
                 if (!uiState.mode.isVideoMode && caps.supportsRawCapture) {

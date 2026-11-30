@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Paint
 import android.view.View
 import android.view.ViewGroup
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -109,27 +112,55 @@ fun ViewfinderStage(
     val currentPortraitFocal by rememberUpdatedState(uiState.portraitFocalPoint)
     val currentMode by rememberUpdatedState(uiState.mode)
 
+    val context = LocalContext.current
+    val isLowRamDevice =
+        remember(context) {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            (am?.isLowRamDevice == true) ||
+                Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L
+        }
+
     var previewViewLocal by remember { mutableStateOf<PreviewView?>(null) }
     var liveBokehBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(previewViewLocal, uiState.isCapturing) {
+    val needsPortraitBokeh =
+        uiState.mode == CameraMode.PORTRAIT &&
+            !uiState.isRecording &&
+            !uiState.isCapturing &&
+            !uiState.isZoomDialExpanded &&
+            PortraitBlurProcessor.apertureToStrength(uiState.portraitAperture) >= 0.04f
+    val needsGlassBackdrop =
+        !isLowRamDevice &&
+            !uiState.isRecording &&
+            !uiState.isCapturing &&
+            !uiState.isZoomDialExpanded &&
+            uiState.drawerSection != DrawerSection.NONE
+
+    LaunchedEffect(previewViewLocal, needsPortraitBokeh, needsGlassBackdrop) {
+        if (!needsPortraitBokeh) {
+            liveBokehBitmap = null
+        }
+        if (!needsPortraitBokeh && !needsGlassBackdrop) {
+            return@LaunchedEffect
+        }
         val pv = previewViewLocal ?: return@LaunchedEffect
         while (isActive) {
             val frame = runCatching { pv.bitmap }.getOrNull()
             if (frame != null) {
-                val isPortrait = currentMode == CameraMode.PORTRAIT
                 val aperture = currentAperture
                 val style = currentBlurStyle
                 val focal = currentPortraitFocal
+                val computeGlass = needsGlassBackdrop
+                val computeBokeh = needsPortraitBokeh && currentMode == CameraMode.PORTRAIT
 
                 val (glassBlur, portraitBokeh) =
                     withContext(Dispatchers.Default) {
                         try {
-                            val glass = PortraitBlurProcessor.createGlassBackdropBlur(frame)
+                            val glass =
+                                if (computeGlass) PortraitBlurProcessor.createGlassBackdropBlur(frame)
+                                else null
                             val bokeh =
-                                if (isPortrait &&
-                                    PortraitBlurProcessor.apertureToStrength(aperture) >= 0.04f
-                                ) {
+                                if (computeBokeh) {
                                     PortraitBlurProcessor.createLiveBokehPreview(
                                         source = frame,
                                         aperture = aperture,
@@ -145,12 +176,21 @@ fun ViewfinderStage(
                             frame.recycle()
                         }
                     }
-                onGlassBackdropUpdated(glassBlur)
-                liveBokehBitmap = portraitBokeh
+                if (glassBlur != null) {
+                    onGlassBackdropUpdated(glassBlur)
+                }
+                if (computeBokeh) {
+                    liveBokehBitmap = portraitBokeh
+                }
             } else {
                 liveBokehBitmap = null
             }
-            delay(55L)
+            val loopDelayMs =
+                when {
+                    needsPortraitBokeh -> if (isLowRamDevice) 200L else 125L
+                    else -> 380L
+                }
+            delay(loopDelayMs)
         }
     }
 
@@ -251,6 +291,13 @@ fun ViewfinderStage(
                 label = "horizonLockScale",
             )
 
+        val hardwareFilterPaint =
+            remember(combinedColorFilter) {
+                combinedColorFilter?.let { filter ->
+                    Paint().apply { colorFilter = filter }
+                }
+            }
+
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
@@ -266,9 +313,8 @@ fun ViewfinderStage(
                 }
             },
             update = { pv ->
-                if (combinedColorFilter != null) {
-                    val paint = Paint().apply { colorFilter = combinedColorFilter }
-                    pv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+                if (hardwareFilterPaint != null) {
+                    pv.setLayerType(View.LAYER_TYPE_HARDWARE, hardwareFilterPaint)
                 } else {
                     pv.setLayerType(View.LAYER_TYPE_NONE, null)
                 }

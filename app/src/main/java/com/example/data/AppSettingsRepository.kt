@@ -29,6 +29,7 @@ class AppSettingsRepository(private val context: Context) {
         val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound_enabled")
         val TIMER_SOUND = booleanPreferencesKey("timer_sound_enabled")
         val APP_THEME = stringPreferencesKey("app_theme")
+        val DEFAULT_HDR = booleanPreferencesKey("default_hdr_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> =
@@ -55,6 +56,7 @@ class AppSettingsRepository(private val context: Context) {
                 shutterSoundEnabled = prefs[Keys.SHUTTER_SOUND] ?: true,
                 timerSoundEnabled = prefs[Keys.TIMER_SOUND] ?: true,
                 appTheme = enumOrDefault(prefs[Keys.APP_THEME], AppThemeOption.OBSIDIAN_GOLD),
+                defaultHdrEnabled = prefs[Keys.DEFAULT_HDR] ?: false,
             )
         }
 
@@ -92,6 +94,10 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setAppTheme(theme: AppThemeOption) {
         context.settingsDataStore.edit { it[Keys.APP_THEME] = theme.name }
+    }
+
+    suspend fun setDefaultHdrEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.DEFAULT_HDR] = enabled }
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =

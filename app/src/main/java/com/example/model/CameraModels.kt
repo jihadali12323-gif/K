@@ -231,18 +231,45 @@ enum class PhotoFilter(
     ),
 }
 
+enum class ColorTintMode(
+    @StringRes val labelRes: Int,
+    val previewHex: Long,
+    val redBias: Float,
+    val greenBias: Float,
+    val blueBias: Float,
+) {
+    NONE(R.string.tint_none, 0xFF707888, 0f, 0f, 0f),
+    CRIMSON(R.string.tint_crimson, 0xFFE63946, 0.34f, -0.14f, -0.16f),
+    SUNSET(R.string.tint_sunset, 0xFFFF6B35, 0.32f, 0.08f, -0.24f),
+    AMBER_GOLD(R.string.tint_gold, 0xFFFFB703, 0.28f, 0.16f, -0.26f),
+    LIME(R.string.tint_lime, 0xFF9EF01A, 0.04f, 0.28f, -0.24f),
+    EMERALD(R.string.tint_emerald, 0xFF10B981, -0.20f, 0.28f, 0.04f),
+    TEAL(R.string.tint_teal, 0xFF00B4D8, -0.24f, 0.14f, 0.24f),
+    OCEAN(R.string.tint_ocean, 0xFF0077B6, -0.22f, 0.02f, 0.30f),
+    COBALT(R.string.tint_cobalt, 0xFF3A86FF, -0.16f, -0.02f, 0.34f),
+    INDIGO(R.string.tint_indigo, 0xFF5E60CE, -0.04f, -0.14f, 0.32f),
+    VIOLET(R.string.tint_violet, 0xFF9D4EDD, 0.16f, -0.18f, 0.30f),
+    MAGENTA(R.string.tint_magenta, 0xFFE040FB, 0.28f, -0.20f, 0.24f),
+    ROSE(R.string.tint_rose, 0xFFFF5D8F, 0.30f, -0.10f, 0.12f),
+    PEACH(R.string.tint_peach, 0xFFFF9E7D, 0.26f, 0.09f, -0.08f),
+    CYBER_NEON(R.string.tint_cyber_neon, 0xFF00F5D4, -0.18f, 0.24f, 0.22f),
+}
+
 data class ColorGradingConfig(
     val tone: Float = 0f,       // -1f (deep rich contrast) .. +1f (lifted airy)
     val warmth: Float = 0f,     // -1f (cool cyan) .. +1f (warm amber)
     val saturation: Float = 0f, // -1f (muted) .. +1f (vibrant)
     val intensity: Float = 1f,  // 0f .. 1f master blend for preset
+    val tintMode: ColorTintMode = ColorTintMode.NONE,
+    val tintIntensity: Float = 0.48f,
 ) {
     val isNeutral: Boolean
         get() =
             kotlin.math.abs(tone) < 0.01f &&
                 kotlin.math.abs(warmth) < 0.01f &&
                 kotlin.math.abs(saturation) < 0.01f &&
-                intensity >= 0.99f
+                intensity >= 0.99f &&
+                tintMode == ColorTintMode.NONE
 }
 
 enum class PortraitLighting(@StringRes val labelRes: Int) {
@@ -397,6 +424,7 @@ data class AppSettings(
     val shutterSoundEnabled: Boolean = true,
     val timerSoundEnabled: Boolean = true,
     val appTheme: AppThemeOption = AppThemeOption.OBSIDIAN_GOLD,
+    val defaultHdrEnabled: Boolean = false,
 )
 
 data class CameraCapabilities(
@@ -425,6 +453,8 @@ data class CameraCapabilities(
     val availableLenses: List<CameraLensOption> = emptyList(),
     val supportedPhotoResolutions: List<PhotoResolutionOption> = emptyList(),
     val supportsRawCapture: Boolean = false,
+    val supportsHdrSceneMode: Boolean = false,
+    val supportsHdrVideo10Bit: Boolean = false,
     val hardwareLevelLabel: String = "LIMITED",
 ) {
     val supports4k60: Boolean
@@ -463,6 +493,7 @@ data class CameraUiState(
     val manualControls: ManualControlsState = ManualControlsState(),
     val selectedPhotoResolution: PhotoResolutionOption? = null,
     val rawCaptureEnabled: Boolean = false,
+    val hdrEnabled: Boolean = false,
     val zoomRatio: Float = 1f,
     val isZoomDialExpanded: Boolean = false,
     val exposureIndex: Int = 0,
@@ -497,6 +528,7 @@ data class CameraUiState(
         get() =
             isFilterEnabled &&
                 (activeFilter != PhotoFilter.ORIGINAL ||
+                    colorGrading.tintMode != ColorTintMode.NONE ||
                     kotlin.math.abs(colorGrading.tone) >= 0.02f ||
                     kotlin.math.abs(colorGrading.warmth) >= 0.02f ||
                     kotlin.math.abs(colorGrading.saturation) >= 0.02f)

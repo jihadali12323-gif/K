@@ -165,6 +165,7 @@ fun CameraScreen(
         uiState.stabilizationMode,
         uiState.selectedPhotoResolution,
         uiState.rawCaptureEnabled,
+        uiState.hdrEnabled,
     ) {
         val pv = previewViewRef ?: return@LaunchedEffect
         if (hasCameraPermission) {
@@ -266,6 +267,7 @@ fun CameraScreen(
                     onDefaultCameraSelected = viewModel::updateDefaultCameraFront,
                     onDefaultStabSelected = viewModel::updateDefaultStabilization,
                     onSaveLocationSelected = viewModel::updateSaveLocation,
+                    onDefaultHdrChanged = viewModel::updateDefaultHdrEnabled,
                     onShutterSoundChanged = viewModel::updateShutterSound,
                     onTimerSoundChanged = viewModel::updateTimerSound,
                     onThemeSelected = viewModel::updateAppTheme,
@@ -300,6 +302,7 @@ private fun PortraitCameraLayout(
             TopControlBar(
                 uiState = uiState,
                 onFlashClick = viewModel::cycleFlash,
+                onToggleHdr = viewModel::toggleHdr,
                 onToggleLevel = viewModel::toggleLevel,
                 onFormatBadgeClick = viewModel::cycleTopFormatBadge,
                 onStabilizationClick = viewModel::cycleStabilizationMode,
@@ -314,6 +317,7 @@ private fun PortraitCameraLayout(
                 onAspectRatioClick = { viewModel.setAspectRatio(uiState.aspectRatio.next()) },
                 onToggleGrid = viewModel::toggleGrid,
                 onToggleLevel = viewModel::toggleLevel,
+                onToggleHdr = viewModel::toggleHdr,
                 onToggleRawCapture = viewModel::toggleRawCapture,
                 onSelectLens = viewModel::selectLens,
                 onSelectPhotoResolution = viewModel::selectPhotoResolution,
@@ -335,8 +339,17 @@ private fun PortraitCameraLayout(
             ColorStylesSheet(
                 uiState = uiState,
                 onSelectFilter = viewModel::setFilter,
+                onSelectColorTint = viewModel::setColorTintMode,
                 onToggleFilterEnabled = viewModel::setFilterEnabled,
-                onUpdateGrading = viewModel::updateColorGrading,
+                onUpdateGrading = { tone, warmth, saturation, intensity, tintIntensity ->
+                    viewModel.updateColorGrading(
+                        tone = tone,
+                        warmth = warmth,
+                        saturation = saturation,
+                        intensity = intensity,
+                        tintIntensity = tintIntensity,
+                    )
+                },
                 onReset = viewModel::resetColorStyle,
                 onClose = viewModel::closeDrawer,
             )
@@ -423,6 +436,7 @@ private fun LandscapeCameraLayout(
                 TopControlBar(
                     uiState = uiState,
                     onFlashClick = viewModel::cycleFlash,
+                    onToggleHdr = viewModel::toggleHdr,
                     onToggleLevel = viewModel::toggleLevel,
                     onFormatBadgeClick = viewModel::cycleTopFormatBadge,
                     onStabilizationClick = viewModel::cycleStabilizationMode,
@@ -436,6 +450,7 @@ private fun LandscapeCameraLayout(
                     onAspectRatioClick = { viewModel.setAspectRatio(uiState.aspectRatio.next()) },
                     onToggleGrid = viewModel::toggleGrid,
                     onToggleLevel = viewModel::toggleLevel,
+                    onToggleHdr = viewModel::toggleHdr,
                     onToggleRawCapture = viewModel::toggleRawCapture,
                     onSelectLens = viewModel::selectLens,
                     onSelectPhotoResolution = viewModel::selectPhotoResolution,
@@ -456,8 +471,17 @@ private fun LandscapeCameraLayout(
                 ColorStylesSheet(
                     uiState = uiState,
                     onSelectFilter = viewModel::setFilter,
+                    onSelectColorTint = viewModel::setColorTintMode,
                     onToggleFilterEnabled = viewModel::setFilterEnabled,
-                    onUpdateGrading = viewModel::updateColorGrading,
+                    onUpdateGrading = { tone, warmth, saturation, intensity, tintIntensity ->
+                        viewModel.updateColorGrading(
+                            tone = tone,
+                            warmth = warmth,
+                            saturation = saturation,
+                            intensity = intensity,
+                            tintIntensity = tintIntensity,
+                        )
+                    },
                     onReset = viewModel::resetColorStyle,
                     onClose = viewModel::closeDrawer,
                 )

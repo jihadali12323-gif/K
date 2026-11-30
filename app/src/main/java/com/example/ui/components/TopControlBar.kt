@@ -66,6 +66,7 @@ import java.util.Locale
 fun TopControlBar(
     uiState: CameraUiState,
     onFlashClick: () -> Unit,
+    onToggleHdr: () -> Unit,
     onToggleLevel: () -> Unit,
     onFormatBadgeClick: () -> Unit,
     onStabilizationClick: () -> Unit,
@@ -157,14 +158,14 @@ fun TopControlBar(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         // Settings Screen button
                         Box(
                             modifier =
                                 Modifier.minimumInteractiveComponentSize()
-                                    .size(36.dp)
-                                    .liquidGlassSurface(shape = CircleShape, cornerRadius = 18.dp)
+                                    .size(34.dp)
+                                    .liquidGlassSurface(shape = CircleShape, cornerRadius = 17.dp)
                                     .clickable(onClick = onOpenSettings)
                                     .testTag("open_settings_button"),
                             contentAlignment = Alignment.Center,
@@ -173,7 +174,7 @@ fun TopControlBar(
                                 imageVector = Icons.Rounded.Settings,
                                 contentDescription = stringResource(R.string.cd_open_settings),
                                 tint = CameraTextPrimary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         }
 
@@ -186,8 +187,8 @@ fun TopControlBar(
                         Box(
                             modifier =
                                 Modifier.minimumInteractiveComponentSize()
-                                    .size(36.dp)
-                                    .liquidGlassSurface(shape = CircleShape, cornerRadius = 18.dp)
+                                    .size(34.dp)
+                                    .liquidGlassSurface(shape = CircleShape, cornerRadius = 17.dp)
                                     .clickable(onClick = onToggleLevel)
                                     .testTag("level_toggle_button"),
                             contentAlignment = Alignment.Center,
@@ -196,13 +197,18 @@ fun TopControlBar(
                                 imageVector = Icons.Rounded.Vibration,
                                 contentDescription = stringResource(R.string.cd_level_toggle),
                                 tint = levelColor,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         }
 
                         FormatResolutionPill(
                             uiState = uiState,
                             onClick = onFormatBadgeClick,
+                        )
+
+                        HdrPillButton(
+                            enabled = uiState.hdrEnabled,
+                            onClick = onToggleHdr,
                         )
 
                         if (uiState.mode.isVideoMode) {
@@ -218,10 +224,10 @@ fun TopControlBar(
                         Box(
                             modifier =
                                 Modifier.minimumInteractiveComponentSize()
-                                    .size(36.dp)
+                                    .size(34.dp)
                                     .liquidGlassSurface(
                                         shape = CircleShape,
-                                        cornerRadius = 18.dp,
+                                        cornerRadius = 17.dp,
                                         tintColor =
                                             if (uiState.drawerSection == DrawerSection.COLOR_STYLES)
                                                 accent.copy(alpha = 0.22f)
@@ -235,7 +241,7 @@ fun TopControlBar(
                                 imageVector = Icons.Rounded.Palette,
                                 contentDescription = stringResource(R.string.cd_filter_toggle),
                                 tint = if (colorActive) accent else CameraTextPrimary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                     }
@@ -282,6 +288,50 @@ fun TopControlBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HdrPillButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = LocalAccentColor.current
+    val hdrCd = stringResource(R.string.cd_hdr_toggle)
+    Box(
+        modifier =
+            Modifier.minimumInteractiveComponentSize()
+                .height(34.dp)
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(17.dp),
+                    cornerRadius = 17.dp,
+                    tintColor =
+                        if (enabled) accent.copy(alpha = 0.24f) else LiquidGlassBackdropTint,
+                )
+                .then(
+                    if (enabled) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = accent.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(17.dp),
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp)
+                .semantics { contentDescription = hdrCd }
+                .testTag("hdr_toggle_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.label_hdr),
+            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = if (enabled) accent else CameraTextPrimary.copy(alpha = 0.78f),
+        )
     }
 }
 
