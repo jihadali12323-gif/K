@@ -1,10 +1,9 @@
 <resources>
     <string name="app_name">Zoomify Pro</string>
-    <string name="mode_slomo">SLO-MO</string>
+    <string name="mode_cinematic">CINEMATIC</string>
     <string name="mode_video">VIDEO</string>
     <string name="mode_photo">PHOTO</string>
-    <string name="mode_portrait">PORTRAIT</string>
-    <string name="mode_square">SQUARE</string>
+    <string name="mode_pro">PRO</string>
 
     <string name="flash_off">Off</string>
     <string name="flash_auto">Auto</string>
@@ -128,8 +127,8 @@
     <string name="tint_cyber_neon">Neon</string>
     <string name="label_af_ae_lock">AE/AF LOCK</string>
     <string name="label_portrait_focus_locked">FOCUS LOCKED</string>
-    <string name="label_slomo_badge">120 FPS</string>
-    <string name="label_slomo_fallback">HD FPS</string>
+    <string name="label_cinematic_depth">Cinematic Depth</string>
+    <string name="label_cinematic_rack">RACK FOCUS</string>
     <string name="label_settings">Controls</string>
     <string name="label_pro_manual">PRO</string>
     <string name="label_video_format">Format</string>

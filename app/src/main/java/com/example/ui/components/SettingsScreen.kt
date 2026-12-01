@@ -100,7 +100,7 @@ fun SettingsScreen(
                         .clip(CircleShape)
                         .background(CameraSurfaceElevated)
                         .border(1.dp, CameraGlassBorder, CircleShape)
-                        .clickable(onClick = onClose)
+                        .liquidPressClickable(onClick = onClose)
                         .testTag("settings_close_button"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -241,10 +241,7 @@ fun SettingsScreen(
                     "HDR Photo Mode",
                     if (caps.supportsHdrSceneMode) "Hardware + Tone HDR" else "Tone-Mapped HDR",
                 )
-                HardwareDiagRow(
-                    "10-bit HLG HDR Video",
-                    if (caps.supportsHdrVideo10Bit) "Supported" else "Standard SDR",
-                )
+                HardwareDiagRow("HDR Capture Scope", "Photo & Portrait Only")
                 HardwareDiagRow("4K UHD Video", if (caps.supports4k) "Supported" else "Up to 1080p/720p")
                 HardwareDiagRow("4K 60 FPS Video", if (caps.supports4k60) "Supported" else "Unavailable on sensor")
                 HardwareDiagRow("1080P 120 FPS Video", if (caps.supports1080p120) "Supported" else "Unavailable on sensor")
@@ -315,7 +312,7 @@ private fun <T> SettingChipGroup(
                                 if (selected) accent else CameraGlassBorder,
                                 RoundedCornerShape(14.dp),
                             )
-                            .clickable { onSelect(value) }
+                            .liquidPressClickable { onSelect(value) }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {

@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -46,9 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -95,12 +96,25 @@ fun ColorStylesSheet(
 
     AnimatedVisibility(
         visible = uiState.drawerSection == DrawerSection.COLOR_STYLES && !uiState.isRecording,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
+        enter =
+            expandVertically(
+                animationSpec =
+                    spring(
+                        dampingRatio = 0.88f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+            ) + fadeIn(tween(180)),
+        exit =
+            shrinkVertically(
+                animationSpec =
+                    spring(
+                        dampingRatio = 0.90f,
+                        stiffness = Spring.StiffnessMedium,
+                    )
+            ) + fadeOut(tween(140)),
         modifier = modifier,
     ) {
         val grading = uiState.colorGrading
-        val haptic = LocalHapticFeedback.current
         val enabled = uiState.isFilterEnabled
 
         CinematicGlassPanel(
@@ -151,7 +165,6 @@ fun ColorStylesSheet(
                                         else Color(0x22FFFFFF)
                                     )
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onToggleFilterEnabled(!enabled)
                                     }
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
@@ -172,7 +185,6 @@ fun ColorStylesSheet(
                                 Modifier.clip(RoundedCornerShape(14.dp))
                                     .background(if (enabled) accent else Color(0x28FFFFFF))
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onToggleFilterEnabled(!enabled)
                                     }
                                     .padding(horizontal = 9.dp, vertical = 5.dp)
@@ -186,7 +198,6 @@ fun ColorStylesSheet(
                                         .background(Color(0x24FFFFFF))
                                         .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp))
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onReset()
                                         }
                                         .padding(horizontal = 7.dp, vertical = 5.dp)
@@ -237,7 +248,6 @@ fun ColorStylesSheet(
                                         else Color.Transparent
                                     )
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         activeTab = tab
                                     }
                                     .padding(vertical = 6.dp)
@@ -273,9 +283,6 @@ fun ColorStylesSheet(
                                         selected = enabled && grading.tintMode == tintMode,
                                         accent = accent,
                                         onClick = {
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.TextHandleMove
-                                            )
                                             onSelectColorTint(tintMode)
                                         },
                                     )
@@ -337,9 +344,6 @@ fun ColorStylesSheet(
                                         selected = enabled && uiState.activeFilter == filter,
                                         accent = accent,
                                         onClick = {
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.TextHandleMove
-                                            )
                                             onSelectFilter(filter)
                                         },
                                     )

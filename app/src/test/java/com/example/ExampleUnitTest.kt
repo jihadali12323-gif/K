@@ -1,8 +1,11 @@
 package com.example
 
+import androidx.camera.video.Recorder
 import com.example.camera.hasExplicitFrameDurationCapForFps
 import com.example.camera.hasPositiveFrameDurationForFps
 import com.example.camera.pickBestFpsPair
+import com.example.camera.resolveVideoCapabilitiesSource
+import com.example.camera.shouldAllowCodecVideoFallback
 import com.example.media.ColorGradingUtils
 import com.example.model.AspectRatioOption
 import com.example.model.CameraCapabilities
@@ -50,8 +53,14 @@ class ExampleUnitTest {
 
     @Test
     fun modeAndAspectRatioConstraintsAreConsistent() {
+        assertEquals(
+            listOf(CameraMode.CINEMATIC, CameraMode.VIDEO, CameraMode.PHOTO, CameraMode.PRO),
+            CameraMode.entries,
+        )
         assertTrue(CameraMode.VIDEO.isVideoMode)
-        assertTrue(CameraMode.SLO_MO.isVideoMode)
+        assertTrue(CameraMode.CINEMATIC.isVideoMode)
+        assertFalse(CameraMode.PHOTO.isVideoMode)
+        assertFalse(CameraMode.PRO.isVideoMode)
         assertEquals(AspectRatioOption.SQUARE, AspectRatioOption.SIXTEEN_NINE.next())
         assertTrue(VideoResolutionOption.UHD_60.targetFps == 60)
         assertTrue(VideoResolutionOption.FHD_120.targetFps == 120)
@@ -129,5 +138,35 @@ class ExampleUnitTest {
         val delta1xTo1_1x = ln(1.1) - ln(1.0)
         val delta9_8xTo10x = ln(10.0) - ln(9.8)
         assertTrue(delta1xTo1_1x > delta9_8xTo10x * 3.0)
+    }
+
+    @Test
+    fun recorderCapabilitiesSourceFallsBackToCodecCapabilitiesWhenEncoderProfilesMissing() {
+        assertEquals(
+            Recorder.VIDEO_CAPABILITIES_SOURCE_CAMCORDER_PROFILE,
+            resolveVideoCapabilitiesSource(hasValidEncoderProfiles = true),
+        )
+        assertEquals(
+            Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES,
+            resolveVideoCapabilitiesSource(hasValidEncoderProfiles = false),
+        )
+        assertFalse(
+            shouldAllowCodecVideoFallback(
+                hasBaseCamcorderTemplate = false,
+                hasHardwareEncoder = true,
+            )
+        )
+        assertFalse(
+            shouldAllowCodecVideoFallback(
+                hasBaseCamcorderTemplate = true,
+                hasHardwareEncoder = false,
+            )
+        )
+        assertTrue(
+            shouldAllowCodecVideoFallback(
+                hasBaseCamcorderTemplate = true,
+                hasHardwareEncoder = true,
+            )
+        )
     }
 }

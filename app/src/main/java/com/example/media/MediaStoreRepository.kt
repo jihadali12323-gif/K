@@ -688,7 +688,7 @@ class MediaStoreRepository(private val context: Context) {
                 portraitLighting = portraitLighting,
                 isFilterEnabled = isFilterEnabled,
             )
-        val needsPortraitEffect = mode == CameraMode.PORTRAIT
+        val needsPortraitEffect = false
         if (combinedMatrix == null && !needsPortraitEffect && !hdrEnabled) {
             return source
         }

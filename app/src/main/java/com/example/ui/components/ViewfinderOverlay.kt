@@ -107,11 +107,6 @@ fun ViewfinderStage(
     val currentZoom by rememberUpdatedState(uiState.zoomRatio)
     val minZoom by rememberUpdatedState(uiState.capabilities.minZoomRatio)
     val maxZoom by rememberUpdatedState(uiState.capabilities.maxZoomRatio)
-    val currentAperture by rememberUpdatedState(uiState.portraitAperture)
-    val currentBlurStyle by rememberUpdatedState(uiState.portraitBlurStyle)
-    val currentPortraitFocal by rememberUpdatedState(uiState.portraitFocalPoint)
-    val currentMode by rememberUpdatedState(uiState.mode)
-
     val context = LocalContext.current
     val isLowRamDevice =
         remember(context) {
@@ -119,16 +114,8 @@ fun ViewfinderStage(
             (am?.isLowRamDevice == true) ||
                 Runtime.getRuntime().maxMemory() <= 256L * 1024L * 1024L
         }
-
     var previewViewLocal by remember { mutableStateOf<PreviewView?>(null) }
-    var liveBokehBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    val needsPortraitBokeh =
-        uiState.mode == CameraMode.PORTRAIT &&
-            !uiState.isRecording &&
-            !uiState.isCapturing &&
-            !uiState.isZoomDialExpanded &&
-            PortraitBlurProcessor.apertureToStrength(uiState.portraitAperture) >= 0.04f
     val needsGlassBackdrop =
         !isLowRamDevice &&
             !uiState.isRecording &&
@@ -136,42 +123,18 @@ fun ViewfinderStage(
             !uiState.isZoomDialExpanded &&
             uiState.drawerSection != DrawerSection.NONE
 
-    LaunchedEffect(previewViewLocal, needsPortraitBokeh, needsGlassBackdrop) {
-        if (!needsPortraitBokeh) {
-            liveBokehBitmap = null
-        }
-        if (!needsPortraitBokeh && !needsGlassBackdrop) {
+    LaunchedEffect(previewViewLocal, needsGlassBackdrop) {
+        if (!needsGlassBackdrop) {
             return@LaunchedEffect
         }
         val pv = previewViewLocal ?: return@LaunchedEffect
         while (isActive) {
             val frame = runCatching { pv.bitmap }.getOrNull()
             if (frame != null) {
-                val aperture = currentAperture
-                val style = currentBlurStyle
-                val focal = currentPortraitFocal
-                val computeGlass = needsGlassBackdrop
-                val computeBokeh = needsPortraitBokeh && currentMode == CameraMode.PORTRAIT
-
-                val (glassBlur, portraitBokeh) =
+                val glassBlur =
                     withContext(Dispatchers.Default) {
                         try {
-                            val glass =
-                                if (computeGlass) PortraitBlurProcessor.createGlassBackdropBlur(frame)
-                                else null
-                            val bokeh =
-                                if (computeBokeh) {
-                                    PortraitBlurProcessor.createLiveBokehPreview(
-                                        source = frame,
-                                        aperture = aperture,
-                                        style = style,
-                                        focusNormX = focal.normalizedX,
-                                        focusNormY = focal.normalizedY,
-                                    )
-                                } else {
-                                    null
-                                }
-                            glass to bokeh
+                            PortraitBlurProcessor.createGlassBackdropBlur(frame)
                         } finally {
                             frame.recycle()
                         }
@@ -179,18 +142,8 @@ fun ViewfinderStage(
                 if (glassBlur != null) {
                     onGlassBackdropUpdated(glassBlur)
                 }
-                if (computeBokeh) {
-                    liveBokehBitmap = portraitBokeh
-                }
-            } else {
-                liveBokehBitmap = null
             }
-            val loopDelayMs =
-                when {
-                    needsPortraitBokeh -> if (isLowRamDevice) 200L else 125L
-                    else -> 380L
-                }
-            delay(loopDelayMs)
+            delay(380L)
         }
     }
 
@@ -327,104 +280,43 @@ fun ViewfinderStage(
                 },
         )
 
-        // Live Optical Depth-of-Field Bokeh Blur & Portrait Lighting Backdrop
-        if (uiState.mode == CameraMode.PORTRAIT) {
-            val focusX = uiState.portraitFocalPoint.normalizedX
-            val focusY = uiState.portraitFocalPoint.normalizedY
-            val bokeh = liveBokehBitmap
-            if (bokeh != null) {
-                Canvas(
-                    modifier =
-                        Modifier.fillMaxSize()
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                ) {
-                    drawImage(
-                        image = bokeh,
-                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                    )
-                    val cx = size.width * focusX
-                    val cy = size.height * focusY
-                    if (uiState.portraitBlurStyle == PortraitBlurStyle.TILT_SHIFT) {
-                        val halfBand = size.height * 0.24f
-                        val topY = (cy - halfBand).coerceAtLeast(0f)
-                        val bottomY = (cy + halfBand).coerceAtMost(size.height)
-                        drawRect(
-                            brush =
-                                Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.22f to Color.Black.copy(alpha = 0.82f),
-                                    0.50f to Color.Black,
-                                    0.78f to Color.Black.copy(alpha = 0.82f),
-                                    1.0f to Color.Transparent,
-                                    startY = topY,
-                                    endY = bottomY,
-                                ),
-                            blendMode = BlendMode.DstOut,
+        // Cinematic Mode shallow-DOF optical vignette + subtle 2.39:1 scope framing hairlines
+        if (uiState.mode == CameraMode.CINEMATIC) {
+            val focusX = uiState.focusPoint?.normalizedX ?: 0.5f
+            val focusY = uiState.focusPoint?.normalizedY ?: 0.45f
+            val depthStrength =
+                ((8.0f - uiState.portraitAperture.coerceIn(1.4f, 8.0f)) / 6.6f).coerceIn(0.12f, 1f)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width * focusX, size.height * focusY)
+                val radius = size.maxDimension * (0.62f - depthStrength * 0.14f)
+                drawRect(
+                    brush =
+                        Brush.radialGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to Color.Black.copy(alpha = 0.05f * depthStrength),
+                            1.0f to Color.Black.copy(alpha = 0.34f * depthStrength),
+                            center = center,
+                            radius = radius.coerceAtLeast(1f),
                         )
-                    } else {
-                        val rx = size.width * 0.44f
-                        val ry = size.height * 0.48f
-                        withTransform({
-                            translate(left = cx, top = cy)
-                            scale(scaleX = rx, scaleY = ry, pivot = Offset.Zero)
-                        }) {
-                            drawCircle(
-                                brush =
-                                    Brush.radialGradient(
-                                        0.0f to Color.Black,
-                                        0.42f to Color.Black.copy(alpha = 0.94f),
-                                        0.74f to Color.Black.copy(alpha = 0.60f),
-                                        1.0f to Color.Transparent,
-                                        center = Offset.Zero,
-                                        radius = 1f,
-                                    ),
-                                center = Offset.Zero,
-                                radius = 1f,
-                                blendMode = BlendMode.DstOut,
-                            )
-                        }
-                    }
-                }
-            }
+                )
 
-            when (uiState.portraitLighting) {
-                PortraitLighting.CONTOUR,
-                PortraitLighting.STAGE,
-                PortraitLighting.STAGE_MONO -> {
-                    val edgeAlpha =
-                        when (uiState.portraitLighting) {
-                            PortraitLighting.CONTOUR -> 0.46f
-                            PortraitLighting.STAGE -> 0.82f
-                            PortraitLighting.STAGE_MONO -> 0.88f
-                            else -> 0f
-                        }
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawRect(
-                            brush =
-                                Brush.radialGradient(
-                                    0.36f to Color.Transparent,
-                                    1.0f to Color.Black.copy(alpha = edgeAlpha),
-                                    center = Offset(size.width * focusX, size.height * focusY),
-                                    radius = size.minDimension * 0.68f,
-                                )
-                        )
-                    }
-                }
-                PortraitLighting.HIGH_KEY_MONO -> {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawRect(
-                            brush =
-                                Brush.radialGradient(
-                                    0.40f to Color.Transparent,
-                                    1.0f to Color.White.copy(alpha = 0.84f),
-                                    center = Offset(size.width * focusX, size.height * focusY),
-                                    radius = size.minDimension * 0.72f,
-                                )
-                        )
-                    }
-                }
-                PortraitLighting.NATURAL,
-                PortraitLighting.STUDIO -> Unit
+                val scopeHeight = size.width / 2.39f
+                val topGuideY = ((size.height - scopeHeight) * 0.42f).coerceAtLeast(0f)
+                val bottomGuideY = (topGuideY + scopeHeight).coerceAtMost(size.height)
+                val guideStroke = 0.85.dp.toPx()
+                val guideColor = Color.White.copy(alpha = 0.24f)
+                drawLine(
+                    color = guideColor,
+                    start = Offset(16.dp.toPx(), topGuideY),
+                    end = Offset(size.width - 16.dp.toPx(), topGuideY),
+                    strokeWidth = guideStroke,
+                )
+                drawLine(
+                    color = guideColor,
+                    start = Offset(16.dp.toPx(), bottomGuideY),
+                    end = Offset(size.width - 16.dp.toPx(), bottomGuideY),
+                    strokeWidth = guideStroke,
+                )
             }
         }
 
@@ -615,6 +507,35 @@ fun ViewfinderStage(
             }
         }
 
+        // Compact Cinematic Depth HUD Pill
+        if (uiState.mode == CameraMode.CINEMATIC &&
+            uiState.drawerSection == DrawerSection.NONE &&
+            !uiState.isRecording
+        ) {
+            val topPadding =
+                if (uiState.stabilizationMode == VideoStabilizationMode.HORIZON_LOCK) 124.dp
+                else 66.dp
+            Text(
+                text =
+                    String.format(
+                        Locale.US,
+                        "CINEMATIC · f/%.1f · %s",
+                        uiState.portraitAperture.coerceIn(1.4f, 8.0f),
+                        uiState.videoResolution.fpsLabel,
+                    ),
+                style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                color = accent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                modifier =
+                    Modifier.align(Alignment.TopCenter)
+                        .padding(top = topPadding)
+                        .liquidGlassSurface(shape = RoundedCornerShape(12.dp), cornerRadius = 12.dp)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                        .testTag("cinematic_hud_badge"),
+            )
+        }
+
         // Compact Pro Manual Override Telemetry Pill (visible when Pro overrides are active and drawer closed)
         val manual = uiState.manualControls
         if (manual.hasAnyManualOverride &&
@@ -663,8 +584,6 @@ fun ViewfinderStage(
         ) {
             val lockLabel =
                 if (uiState.focusLockState == FocusLockState.FOCUSING) "FOCUSING..."
-                else if (uiState.mode == CameraMode.PORTRAIT)
-                    stringResource(R.string.label_portrait_focus_locked)
                 else stringResource(R.string.label_af_ae_lock)
 
             Row(

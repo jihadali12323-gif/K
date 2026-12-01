@@ -205,15 +205,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val current = _uiState.value
         if (current.isRecording || current.countdownRemaining > 0) return
         if (current.mode == mode) return
-        if (current.isFocusLocked && mode != CameraMode.PORTRAIT) {
+        if (current.isFocusLocked) {
             cameraController.unlockFocus()
         }
         val nextVideoResolution =
-            if (mode == CameraMode.SLO_MO && current.videoResolution.targetFps < 120) {
+            if (mode == CameraMode.CINEMATIC && current.videoResolution.targetFps != 24) {
                 current.capabilities.supportedVideoOptions.firstOrNull {
-                    it == VideoResolutionOption.FHD_120
+                    it == VideoResolutionOption.UHD_24
                 } ?: current.capabilities.supportedVideoOptions.firstOrNull {
-                    it.targetFps >= 120
+                    it == VideoResolutionOption.FHD_24
+                } ?: current.capabilities.supportedVideoOptions.firstOrNull {
+                    it.targetFps == 24
                 } ?: current.videoResolution
             } else {
                 current.videoResolution
@@ -222,9 +224,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 mode = mode,
                 videoResolution = nextVideoResolution,
-                isFocusLocked = if (mode == CameraMode.PORTRAIT) it.isFocusLocked else false,
-                focusLockState =
-                    if (mode == CameraMode.PORTRAIT) it.focusLockState else FocusLockState.IDLE,
+                isFocusLocked = false,
+                focusLockState = FocusLockState.IDLE,
             )
         }
     }
@@ -289,15 +290,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isRecording || _uiState.value.isCapturing) return
         val next = !_uiState.value.hdrEnabled
         _uiState.update { it.copy(hdrEnabled = next) }
-        val modeLabel =
-            if (_uiState.value.mode.isVideoMode) {
-                if (next && _uiState.value.capabilities.supportsHdrVideo10Bit) "10-bit HLG HDR On"
-                else if (next) "HDR Contrast On"
-                else "HDR Off"
-            } else {
-                if (next) "HDR Photo On" else "HDR Off"
-            }
-        showBanner(modeLabel)
+        showBanner(if (next) "HDR Photo On" else "HDR Off")
     }
 
     fun cycleTimer() {
@@ -318,7 +311,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val idx = supported.indexOf(current.videoResolution)
             val next = supported[(idx + 1) % supported.size]
             setVideoResolution(next)
-        } else if (current.mode == CameraMode.PHOTO || current.mode == CameraMode.PORTRAIT) {
+        } else if (current.mode == CameraMode.PHOTO || current.mode == CameraMode.PRO) {
             _uiState.update { it.copy(aspectRatio = it.aspectRatio.next()) }
         }
     }
@@ -547,16 +540,39 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraController.zoomController.setZoomRatioImmediate(ratio)
     }
 
-    fun dragZoomBy(dragPx: Float, pixelsPerOctave: Float = 215f): Float =
-        cameraController.zoomController.dragByOctaveDelta(dragPx, pixelsPerOctave)
+    fun dragZoomBy(dragPx: Float, pixelsPerOctave: Float = 215f): Float {
+        zoomDialCollapseJob?.cancel()
+        return cameraController.zoomController.dragByOctaveDelta(dragPx, pixelsPerOctave)
+    }
+
+    fun flingZoomBy(velocityPxPerSec: Float, pixelsPerOctave: Float = 215f) {
+        cameraController.zoomController.flingByOctaveVelocity(
+            scope = viewModelScope,
+            velocityPxPerSec = velocityPxPerSec,
+            pixelsPerOctave = pixelsPerOctave,
+        )
+        scheduleZoomDialAutoCollapse()
+    }
 
     fun animateZoomTo(targetRatio: Float) {
         cameraController.zoomController.animateZoomTo(viewModelScope, targetRatio)
+        if (_uiState.value.isZoomDialExpanded) {
+            scheduleZoomDialAutoCollapse()
+        }
     }
 
     fun setZoomDialExpanded(expanded: Boolean) {
         zoomDialCollapseJob?.cancel()
         _uiState.update { it.copy(isZoomDialExpanded = expanded) }
+        if (expanded) {
+            scheduleZoomDialAutoCollapse()
+        }
+    }
+
+    fun touchZoomWheel() {
+        if (_uiState.value.isZoomDialExpanded) {
+            scheduleZoomDialAutoCollapse()
+        }
     }
 
     fun onZoomDragStart() {
@@ -567,10 +583,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onZoomDragEnd() {
         cameraController.zoomController.endInteraction()
+        scheduleZoomDialAutoCollapse()
+    }
+
+    private fun scheduleZoomDialAutoCollapse() {
         zoomDialCollapseJob?.cancel()
         zoomDialCollapseJob =
             viewModelScope.launch {
-                delay(2200L)
+                delay(3000L)
                 _uiState.update { it.copy(isZoomDialExpanded = false) }
             }
     }
@@ -579,8 +599,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onViewfinderTap(x: Float, y: Float, width: Float, height: Float) {
         if (width <= 0f || height <= 0f) return
         if (_uiState.value.manualControls.isManualFocus) return
-        val isPortrait = _uiState.value.mode == CameraMode.PORTRAIT
-        triggerFocus(x, y, width, height, lockFocus = isPortrait)
+        triggerFocus(x, y, width, height, lockFocus = false)
     }
 
     fun onViewfinderLongPress(x: Float, y: Float, width: Float, height: Float) {
@@ -607,8 +626,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 focusPoint = point,
-                portraitFocalPoint =
-                    if (it.mode == CameraMode.PORTRAIT) point else it.portraitFocalPoint,
                 isFocusLocked = lockFocus,
                 focusLockState = FocusLockState.FOCUSING,
                 showExposureSlider = false,
@@ -885,7 +902,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             displayName = "VID_${System.currentTimeMillis()}.mp4",
                             timestampMs = System.currentTimeMillis(),
                             modeLabel =
-                                "${_uiState.value.videoResolution.resLabel} ${_uiState.value.videoResolution.fpsLabel}fps",
+                                if (_uiState.value.mode == CameraMode.CINEMATIC) {
+                                    "CINE ${_uiState.value.videoResolution.resLabel} ${_uiState.value.videoResolution.fpsLabel}fps"
+                                } else {
+                                    "${_uiState.value.videoResolution.resLabel} ${_uiState.value.videoResolution.fpsLabel}fps"
+                                },
                             durationMs = elapsed,
                             relativePath = _uiState.value.appSettings.saveLocation.videoRelativePath,
                         )

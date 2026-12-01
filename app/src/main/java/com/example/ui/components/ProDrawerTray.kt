@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -115,8 +118,22 @@ fun ProDrawerTray(
 
     AnimatedVisibility(
         visible = uiState.drawerSection == DrawerSection.PRO_CONTROLS && !uiState.isRecording,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
+        enter =
+            expandVertically(
+                animationSpec =
+                    spring(
+                        dampingRatio = 0.88f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+            ) + fadeIn(tween(180)),
+        exit =
+            shrinkVertically(
+                animationSpec =
+                    spring(
+                        dampingRatio = 0.90f,
+                        stiffness = Spring.StiffnessMedium,
+                    )
+            ) + fadeOut(tween(140)),
         modifier = modifier,
     ) {
         val caps = uiState.capabilities
@@ -156,7 +173,7 @@ fun ProDrawerTray(
                     )
                 }
 
-                if (uiState.mode == CameraMode.PHOTO || uiState.mode == CameraMode.PORTRAIT) {
+                if (uiState.mode == CameraMode.PHOTO || uiState.mode == CameraMode.PRO) {
                     DrawerControlChip(
                         icon = Icons.Rounded.AspectRatio,
                         label = uiState.aspectRatio.label,
@@ -185,14 +202,16 @@ fun ProDrawerTray(
                     onClick = onToggleLevel,
                 )
 
-                DrawerControlChip(
-                    icon = Icons.Rounded.HdrOn,
-                    label = stringResource(R.string.label_hdr),
-                    isActive = uiState.hdrEnabled,
-                    accent = accent,
-                    tag = "drawer_hdr_chip",
-                    onClick = onToggleHdr,
-                )
+                if (!uiState.mode.isVideoMode) {
+                    DrawerControlChip(
+                        icon = Icons.Rounded.HdrOn,
+                        label = stringResource(R.string.label_hdr),
+                        isActive = uiState.hdrEnabled,
+                        accent = accent,
+                        tag = "drawer_hdr_chip",
+                        onClick = onToggleHdr,
+                    )
+                }
 
                 if (!uiState.mode.isVideoMode && caps.supportsRawCapture) {
                     DrawerControlChip(
@@ -710,7 +729,7 @@ private fun ProPillChip(
                     color = if (selected) accent else Color(0x55FFFFFF),
                     shape = RoundedCornerShape(14.dp),
                 )
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .padding(horizontal = 11.dp, vertical = 6.dp)
                 .testTag(tag),
         contentAlignment = Alignment.Center,
@@ -739,7 +758,7 @@ private fun DrawerControlChip(
         modifier =
             Modifier.minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .padding(horizontal = 6.dp, vertical = 2.dp)
                 .testTag(tag),
     ) {

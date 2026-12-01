@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,27 +19,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +45,7 @@ import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
@@ -56,68 +55,67 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
-import com.example.model.PortraitBlurStyle
-import com.example.model.PortraitLighting
+import com.example.model.WhiteBalanceMode
+import com.example.ui.formatShutterLabel
 import com.example.ui.theme.CameraBlack
 import com.example.ui.theme.CameraGlassBorder
-import com.example.ui.theme.CameraRed
+import com.example.ui.theme.CameraTextMuted
 import com.example.ui.theme.CameraTextPrimary
+import com.example.ui.theme.CameraTextSecondary
 import com.example.ui.theme.LocalAccentColor
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private const val DEGREES_PER_OCTAVE = 22f
-private val ZOOM_WHEEL_SAGITTA = 48.dp
+private const val DEGREES_PER_OCTAVE = 15.8f
+private val ZOOM_WHEEL_SAGITTA = 56.dp
 
 data class ZoomWheelTick(
     val ratio: Float,
@@ -149,58 +147,42 @@ internal fun generateZoomWheelTicks(minZoom: Float, maxZoom: Float): List<ZoomWh
                     t == 100 ||
                     t == 150 ||
                     t == 200 ||
-                    t == maxTenths
+                    (t == maxTenths && (maxTenths - 50) >= 5 && (maxTenths - 100) !in -4..4)
             add(ZoomWheelTick(ratio = t / 10f, isMajor = isMajor))
         }
     }
 }
 
-private class LiquidGlassDomeShape(private val sagitta: Dp) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        val w = size.width
-        val h = size.height
-        val s = with(density) { sagitta.toPx() }.coerceIn(8f, h * 0.45f)
-        val halfW = w / 2f
-        val radius = (halfW * halfW + s * s) / (2f * s)
-        val cy = radius
-        val startAngle = Math.toDegrees(atan2((s - cy).toDouble(), (0f - halfW).toDouble())).toFloat()
-        val endAngle = Math.toDegrees(atan2((s - cy).toDouble(), (w - halfW).toDouble())).toFloat()
-        val sweep = endAngle - startAngle
-
-        val path =
-            Path().apply {
-                moveTo(0f, s)
-                arcTo(
-                    rect = Rect(halfW - radius, 0f, halfW + radius, 2f * radius),
-                    startAngleDegrees = startAngle,
-                    sweepAngleDegrees = sweep,
-                    forceMoveTo = false,
-                )
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-        return Outline.Generic(path)
-    }
+private enum class QuickProTab(val label: String) {
+    ISO("ISO"),
+    SHUTTER("Shutter"),
+    FOCUS("Focus"),
+    WB("WB"),
+    EV("EV"),
 }
 
 @Composable
 fun LiquidGlassZoomDeck(
     uiState: CameraUiState,
     onZoomDragDelta: (Float, Float) -> Float,
+    onZoomFling: (Float, Float) -> Unit,
     onZoomPresetSelected: (Float) -> Unit,
     onZoomDragStart: () -> Unit,
     onZoomDragEnd: () -> Unit,
+    onWheelTouch: () -> Unit,
     onToggleDial: (Boolean) -> Unit,
     onSelectMode: (CameraMode) -> Unit,
-    onSelectPortraitLighting: (PortraitLighting) -> Unit,
-    onSelectPortraitBlurStyle: (PortraitBlurStyle) -> Unit,
-    onPortraitApertureChange: (Float) -> Unit,
-    onTogglePortraitDepth: () -> Unit,
+    onManualIsoChange: (Int) -> Unit,
+    onResetIsoAuto: () -> Unit,
+    onManualShutterChange: (Long) -> Unit,
+    onResetShutterAuto: () -> Unit,
+    onManualFocusChange: (Float) -> Unit,
+    onResetAutoFocus: () -> Unit,
+    onSelectWhiteBalance: (WhiteBalanceMode) -> Unit,
+    onExposureChange: (Int) -> Unit,
+    onToggleRawCapture: () -> Unit,
+    onResetAllManual: () -> Unit,
+    onCinematicApertureChange: (Float) -> Unit,
     onShutterClick: () -> Unit,
     onFlipCamera: () -> Unit,
     onOpenGallery: () -> Unit,
@@ -210,11 +192,10 @@ fun LiquidGlassZoomDeck(
 ) {
     val accent = LocalAccentColor.current
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
     val minZ = uiState.capabilities.minZoomRatio.coerceAtLeast(0.5f)
     val maxZ = uiState.capabilities.maxZoomRatio.coerceAtLeast(minZ + 0.5f)
-    var lastHapticBucket by remember { mutableIntStateOf(-1) }
     var headerHeightPx by remember { mutableIntStateOf(0) }
+    var wheelWidthPx by remember { mutableIntStateOf(0) }
 
     var flipRotationTarget by remember { mutableFloatStateOf(0f) }
     val flipIconRotation by
@@ -238,137 +219,211 @@ fun LiquidGlassZoomDeck(
             label = "domeAlpha",
         )
 
-    val domeShape = remember(sagittaDp) { LiquidGlassDomeShape(sagittaDp.coerceAtLeast(8.dp)) }
-    val domeTopOffsetDp =
-        with(density) { headerHeightPx.toDp() } + if (isExpanded) 4.dp else 10.dp
-    val pixelsPerOctave = remember(density) { with(density) { 112.dp.toPx() } }
+    // Exact arc tangent pixels per octave -> ticks track finger 1:1 along the curved wheel
+    val pixelsPerOctave =
+        remember(density, wheelWidthPx) {
+            val effectiveW =
+                if (wheelWidthPx > 0) wheelWidthPx.toFloat()
+                else with(density) { 400.dp.toPx() }
+            val halfW = effectiveW / 2f
+            val s = with(density) { ZOOM_WHEEL_SAGITTA.toPx() }
+            val radius = (halfW * halfW + s * s) / (2f * s)
+            (radius * Math.toRadians(DEGREES_PER_OCTAVE.toDouble())).toFloat().coerceIn(78f, 240f)
+        }
 
     val handleZoomDragDelta: (Float) -> Unit = { dragAmount ->
-        val nextOctave = onZoomDragDelta(dragAmount, pixelsPerOctave)
-        val bucket = (nextOctave * 8f).toInt()
-        if (bucket != lastHapticBucket) {
-            lastHapticBucket = bucket
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
+        onZoomDragDelta(dragAmount, pixelsPerOctave)
     }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Portrait Blur Depth & 6 Lighting Modes: positioned cleanly ABOVE the Zoom Pill / Dome
-        // inside the Column flow so Portrait options and Zoom options NEVER overlap.
+        // Dedicated Cinematic Mode Depth & Rack Focus Strip above the Zoom Deck
         AnimatedVisibility(
-            visible = uiState.mode == CameraMode.PORTRAIT && !uiState.isRecording,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            visible = uiState.mode == CameraMode.CINEMATIC && !uiState.isRecording,
+            enter =
+                expandVertically(
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.88f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        )
+                ) + fadeIn(tween(180)),
+            exit =
+                shrinkVertically(
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.90f,
+                            stiffness = Spring.StiffnessMedium,
+                        )
+                ) + fadeOut(tween(140)),
         ) {
-            PortraitControlsBar(
-                lighting = uiState.portraitLighting,
-                blurStyle = uiState.portraitBlurStyle,
+            CinematicDepthControlsBar(
                 aperture = uiState.portraitAperture,
-                showDepthSlider = uiState.showPortraitDepthSlider,
-                onSelectLighting = onSelectPortraitLighting,
-                onSelectBlurStyle = onSelectPortraitBlurStyle,
-                onApertureChange = onPortraitApertureChange,
-                onToggleDepth = onTogglePortraitDepth,
+                fpsLabel = uiState.videoResolution.fpsLabel,
+                isFocusLocked = uiState.isFocusLocked,
+                onApertureChange = onCinematicApertureChange,
                 modifier = Modifier.padding(bottom = 10.dp),
             )
         }
 
-        // Bottom Capture & Zoom Deck (Zoom Pill -> Shutter Button -> [Gallery | Mode Pill | Flip])
+        // Dedicated Pro Mode Quick Controls Strip positioned cleanly above the Zoom Deck
+        AnimatedVisibility(
+            visible = uiState.mode == CameraMode.PRO && !uiState.isRecording,
+            enter =
+                expandVertically(
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.88f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        )
+                ) + fadeIn(tween(180)),
+            exit =
+                shrinkVertically(
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.90f,
+                            stiffness = Spring.StiffnessMedium,
+                        )
+                ) + fadeOut(tween(140)),
+        ) {
+            ProQuickControlsBar(
+                uiState = uiState,
+                onManualIsoChange = onManualIsoChange,
+                onResetIsoAuto = onResetIsoAuto,
+                onManualShutterChange = onManualShutterChange,
+                onResetShutterAuto = onResetShutterAuto,
+                onManualFocusChange = onManualFocusChange,
+                onResetAutoFocus = onResetAutoFocus,
+                onSelectWhiteBalance = onSelectWhiteBalance,
+                onExposureChange = onExposureChange,
+                onToggleRawCapture = onToggleRawCapture,
+                onResetAllManual = onResetAllManual,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
+
+        // Bottom Capture & Zoom Deck anchored cleanly to the bottom of the screen.
+        // Dome backdrop spans full edge-to-edge width in drawBehind so sides never cut off vertically.
         Box(
             modifier =
-                Modifier.fillMaxWidth().pointerInput(isExpanded) {
-                    detectVerticalDragGestures { _, dragAmount ->
-                        if (dragAmount > 24f && isExpanded) {
-                            onToggleDial(false)
-                        } else if (dragAmount < -24f && !isExpanded) {
-                            onToggleDial(true)
+                Modifier.fillMaxWidth().drawBehind {
+                    val alpha = domeAlpha
+                    if (alpha <= 0.01f) return@drawBehind
+
+                    val domeW = size.width.coerceAtLeast(1f)
+                    val topY = (headerHeightPx + 4.dp.toPx()).coerceAtMost(size.height * 0.45f)
+                    val domeH = (size.height - topY).coerceAtLeast(1f)
+                    val s = sagittaDp.toPx().coerceIn(8f, domeH * 0.48f)
+                    val halfW = domeW / 2f
+                    val radius = (halfW * halfW + s * s) / (2f * s)
+                    val cx = halfW
+                    val cy = topY + radius
+                    val startAngle =
+                        Math.toDegrees(atan2((s - radius).toDouble(), (-halfW).toDouble())).toFloat()
+                    val endAngle =
+                        Math.toDegrees(atan2((s - radius).toDouble(), (halfW).toDouble())).toFloat()
+                    val sweep = endAngle - startAngle
+
+                    val domePath =
+                        Path().apply {
+                            moveTo(0f, topY + s)
+                            arcTo(
+                                rect = Rect(cx - radius, topY, cx + radius, topY + 2f * radius),
+                                startAngleDegrees = startAngle,
+                                sweepAngleDegrees = sweep,
+                                forceMoveTo = false,
+                            )
+                            lineTo(domeW, size.height)
+                            lineTo(0f, size.height)
+                            close()
                         }
-                    }
-                }
-        ) {
-            // Compact dark smoky translucent dome matching the curved zoom wheel (zero live blur for 60-120Hz fluidity)
-            if (domeAlpha > 0.01f) {
-                Box(
-                    modifier =
-                        Modifier.align(Alignment.TopCenter)
-                            .matchParentSize()
-                            .padding(top = domeTopOffsetDp)
-                            .widthIn(max = 338.dp)
-                            .graphicsLayer { alpha = domeAlpha }
-                            .clip(domeShape)
-                ) {
-                    Box(
-                        modifier =
-                            Modifier.fillMaxSize()
-                                .background(Color(0xC216181D))
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to Color(0x1EFFFFFF),
-                                        0.28f to Color(0x06FFFFFF),
-                                        0.80f to Color.Transparent,
-                                        1.0f to Color(0x2804060A),
-                                    )
-                                )
-                    )
 
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val w = size.width
-                        val s = sagittaDp.toPx().coerceIn(8f, size.height * 0.45f)
-                        val halfW = w / 2f
-                        val radius = (halfW * halfW + s * s) / (2f * s)
-                        val cy = radius
-                        val startAngle =
-                            Math.toDegrees(atan2((s - cy).toDouble(), (0f - halfW).toDouble()))
-                                .toFloat()
-                        val endAngle =
-                            Math.toDegrees(atan2((s - cy).toDouble(), (w - halfW).toDouble()))
-                                .toFloat()
-                        val sweep = endAngle - startAngle
-
-                        val rimPath =
-                            Path().apply {
-                                arcTo(
-                                    rect = Rect(halfW - radius, 0f, halfW + radius, 2f * radius),
-                                    startAngleDegrees = startAngle,
-                                    sweepAngleDegrees = sweep,
-                                    forceMoveTo = true,
-                                )
-                            }
-                        drawPath(
-                            path = rimPath,
+                    clipPath(domePath) {
+                        drawRect(
                             brush =
-                                Brush.horizontalGradient(
-                                    0.0f to Color(0x14FFFFFF),
-                                    0.30f to Color(0x42FFFFFF),
-                                    0.50f to Color(0x64FFFFFF),
-                                    0.70f to Color(0x42FFFFFF),
-                                    1.0f to Color(0x14FFFFFF),
+                                Brush.verticalGradient(
+                                    0.0f to Color(0xB80E1218).copy(alpha = 0.72f * alpha),
+                                    0.45f to Color(0xAA0C1016).copy(alpha = 0.66f * alpha),
+                                    1.0f to Color(0xCC06080C).copy(alpha = 0.78f * alpha),
+                                    startY = topY,
+                                    endY = size.height,
                                 ),
-                            style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round),
+                            topLeft = Offset(0f, topY),
+                            size = androidx.compose.ui.geometry.Size(domeW, domeH),
+                        )
+                        drawRect(
+                            brush =
+                                Brush.verticalGradient(
+                                    0.0f to Color(0x2EFFFFFF).copy(alpha = 0.18f * alpha),
+                                    0.22f to Color(0x0CFFFFFF).copy(alpha = 0.06f * alpha),
+                                    0.78f to Color.Transparent,
+                                    1.0f to Color(0x28020408).copy(alpha = 0.18f * alpha),
+                                    startY = topY,
+                                    endY = size.height,
+                                ),
+                            topLeft = Offset(0f, topY),
+                            size = androidx.compose.ui.geometry.Size(domeW, domeH),
                         )
                     }
-                }
-            }
 
+                    val rimPath =
+                        Path().apply {
+                            arcTo(
+                                rect = Rect(cx - radius, topY, cx + radius, topY + 2f * radius),
+                                startAngleDegrees = startAngle,
+                                sweepAngleDegrees = sweep,
+                                forceMoveTo = true,
+                            )
+                        }
+                    drawPath(
+                        path = rimPath,
+                        brush =
+                            Brush.horizontalGradient(
+                                0.0f to Color(0x14FFFFFF).copy(alpha = 0.08f * alpha),
+                                0.25f to Color(0x52FFFFFF).copy(alpha = 0.36f * alpha),
+                                0.50f to Color(0x88FFFFFF).copy(alpha = 0.58f * alpha),
+                                0.75f to Color(0x52FFFFFF).copy(alpha = 0.36f * alpha),
+                                1.0f to Color(0x14FFFFFF).copy(alpha = 0.08f * alpha),
+                                startX = 0f,
+                                endX = domeW,
+                            ),
+                        style = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+        ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Unified persistent horizontal drag surface across pill + curved arc wheel
+                // Unified horizontal drag + fling surface across compact pill and curved arc wheel
                 Column(
                     modifier =
                         Modifier.fillMaxWidth().pointerInput(minZ, maxZ, pixelsPerOctave) {
+                            val velocityTracker = VelocityTracker()
                             detectHorizontalDragGestures(
                                 onDragStart = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    velocityTracker.resetTracking()
                                     onZoomDragStart()
                                 },
-                                onDragEnd = { onZoomDragEnd() },
-                                onDragCancel = { onZoomDragEnd() },
-                                onHorizontalDrag = { _, dragAmount ->
+                                onDragEnd = {
+                                    val vx = velocityTracker.calculateVelocity().x
+                                    onZoomDragEnd()
+                                    if (abs(vx) >= 140f) {
+                                        onZoomFling(vx, pixelsPerOctave)
+                                    }
+                                },
+                                onDragCancel = {
+                                    velocityTracker.resetTracking()
+                                    onZoomDragEnd()
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(
+                                        change.uptimeMillis,
+                                        change.position,
+                                    )
+                                    change.consume()
                                     handleZoomDragDelta(dragAmount)
                                 },
                             )
@@ -385,12 +440,7 @@ fun LiquidGlassZoomDeck(
                                 Box(
                                     modifier =
                                         Modifier.clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(
-                                                    HapticFeedbackType.TextHandleMove
-                                                )
-                                                onToggleDial(false)
-                                            }
+                                            .clickable { onToggleDial(false) }
                                             .padding(horizontal = 14.dp, vertical = 2.dp)
                                             .testTag("zoom_apex_readout"),
                                     contentAlignment = Alignment.Center,
@@ -409,19 +459,8 @@ fun LiquidGlassZoomDeck(
                             } else {
                                 CompactLiquidZoomPill(
                                     uiState = uiState,
-                                    onZoomPresetSelected = { ratio ->
-                                        haptic.performHapticFeedback(
-                                            HapticFeedbackType.TextHandleMove
-                                        )
-                                        onZoomPresetSelected(ratio)
-                                    },
-                                    onExpandFromActive = {
-                                        haptic.performHapticFeedback(
-                                            HapticFeedbackType.TextHandleMove
-                                        )
-                                        onZoomDragStart()
-                                        onZoomDragEnd()
-                                    },
+                                    onZoomPresetSelected = onZoomPresetSelected,
+                                    onExpandFromActive = { onToggleDial(true) },
                                 )
                             }
                         }
@@ -431,22 +470,42 @@ fun LiquidGlassZoomDeck(
 
                     AnimatedVisibility(
                         visible = isExpanded,
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                        enter =
+                            expandVertically(
+                                expandFrom = Alignment.Top,
+                                animationSpec =
+                                    spring(
+                                        dampingRatio = 0.88f,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                            ) + fadeIn(tween(150)),
+                        exit =
+                            shrinkVertically(
+                                shrinkTowards = Alignment.Top,
+                                animationSpec =
+                                    spring(
+                                        dampingRatio = 0.90f,
+                                        stiffness = Spring.StiffnessMedium,
+                                    ),
+                            ) + fadeOut(tween(120)),
                     ) {
                         CurvedZoomArcSlider(
                             zoomRatio = uiState.zoomRatio,
                             minZoom = minZ,
                             maxZoom = maxZ,
+                            onTapZoomRatio = { targetRatio ->
+                                onWheelTouch()
+                                onZoomPresetSelected(targetRatio)
+                            },
                             modifier =
-                                Modifier.widthIn(max = 338.dp)
-                                    .fillMaxWidth()
-                                    .height(86.dp),
+                                Modifier.fillMaxWidth()
+                                    .height(88.dp)
+                                    .onSizeChanged { wheelWidthPx = it.width },
                         )
                     }
                 }
 
-                // Centered Shutter Button (above Mode Row, matching Screenshot layout)
+                // Centered Liquid Glass Shutter Button (above Mode Row)
                 Column(
                     modifier =
                         Modifier.fillMaxWidth()
@@ -481,10 +540,7 @@ fun LiquidGlassZoomDeck(
                             isRecording = uiState.isRecording,
                             isCountdownActive = uiState.countdownRemaining > 0,
                             enabled = uiState.cameraAvailable && !uiState.isCapturing,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onShutterClick()
-                            },
+                            onClick = onShutterClick,
                         )
 
                         if (uiState.isRecording) {
@@ -493,19 +549,27 @@ fun LiquidGlassZoomDeck(
                                     Modifier.align(Alignment.CenterEnd)
                                         .minimumInteractiveComponentSize()
                                         .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(LiquidGlassBackdropTint)
-                                        .background(LiquidGlassSurfaceFill)
-                                        .border(2.dp, CameraTextPrimary, CircleShape)
-                                        .clickable(onClick = onCaptureVideoSnapshot)
+                                        .liquidGlassSurface(
+                                            shape = CircleShape,
+                                            cornerRadius = 24.dp,
+                                            borderWidth = 1.4.dp,
+                                            tintColor = Color(0x34FFFFFF),
+                                        )
+                                        .liquidPressClickable(onClick = onCaptureVideoSnapshot)
                                         .testTag("video_snapshot_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
                                     modifier =
-                                        Modifier.size(34.dp)
+                                        Modifier.size(32.dp)
                                             .clip(CircleShape)
-                                            .background(CameraTextPrimary)
+                                            .background(
+                                                Brush.radialGradient(
+                                                    0.0f to Color(0xF5FFFFFF),
+                                                    0.7f to Color(0xD8EEF3FA),
+                                                    1.0f to Color(0xB8DCE4F0),
+                                                )
+                                            )
                                 )
                             }
                         }
@@ -514,9 +578,9 @@ fun LiquidGlassZoomDeck(
                     if (!uiState.isRecording) {
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Bottom Row: [ Gallery ]  [ Mode Switcher Pill ]  [ Flip Camera ]
+                        // Bottom Row: [ Gallery ]  [ Sliding Liquid Mode Pill ]  [ Flip Camera ]
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -529,7 +593,7 @@ fun LiquidGlassZoomDeck(
                                             shape = CircleShape,
                                             cornerRadius = 23.dp,
                                         )
-                                        .clickable(onClick = onOpenGallery)
+                                        .liquidPressClickable(onClick = onOpenGallery)
                                         .testTag("gallery_thumbnail_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -572,10 +636,7 @@ fun LiquidGlassZoomDeck(
 
                             LiquidModeCarousel(
                                 selectedMode = uiState.mode,
-                                onSelectMode = { mode ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectMode(mode)
-                                },
+                                onSelectMode = onSelectMode,
                                 modifier = Modifier.weight(1f),
                             )
 
@@ -586,7 +647,6 @@ fun LiquidGlassZoomDeck(
                                 enabled = canFlip,
                                 sizeDp = 46.dp,
                                 onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     flipRotationTarget += 180f
                                     onFlipCamera()
                                 },
@@ -610,177 +670,528 @@ fun LiquidGlassZoomDeck(
 }
 
 @Composable
-private fun PortraitControlsBar(
-    lighting: PortraitLighting,
-    blurStyle: PortraitBlurStyle,
+private fun CinematicDepthControlsBar(
     aperture: Float,
-    showDepthSlider: Boolean,
-    onSelectLighting: (PortraitLighting) -> Unit,
-    onSelectBlurStyle: (PortraitBlurStyle) -> Unit,
+    fpsLabel: String,
+    isFocusLocked: Boolean,
     onApertureChange: (Float) -> Unit,
-    onToggleDepth: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
+    val clampedAperture = aperture.coerceIn(1.4f, 8.0f)
+
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        modifier =
+            modifier
+                .widthIn(max = 390.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    cornerRadius = 22.dp,
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("cinematic_depth_bar"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        AnimatedVisibility(
-            visible = showDepthSlider,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
-                modifier =
-                    Modifier.widthIn(max = 360.dp)
-                        .fillMaxWidth()
-                        .liquidGlassSurface(
-                            shape = RoundedCornerShape(22.dp),
-                            cornerRadius = 22.dp,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = String.format(Locale.US, "ƒ/%.1f", aperture),
-                    style = MaterialTheme.typography.labelLarge.copy(shadow = LiquidTextShadow),
+                    text = stringResource(R.string.label_cinematic_depth),
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
                     color = accent,
                     fontWeight = FontWeight.Bold,
-                )
-                Slider(
-                    value = aperture,
-                    onValueChange = onApertureChange,
-                    valueRange = 1.4f..16.0f,
-                    colors =
-                        SliderDefaults.colors(
-                            thumbColor = accent,
-                            activeTrackColor = accent,
-                            inactiveTrackColor = CameraGlassBorder,
-                        ),
-                    modifier = Modifier.weight(1f).testTag("portrait_depth_slider"),
-                )
-            }
-        }
-
-        // Row 1: Multiple Portrait Blur Styles (Creamy, Swirl, Tilt-Shift, Anamorphic, Zoom Blur, Dreamy)
-        Row(
-            modifier =
-                Modifier.liquidGlassSurface(
-                        shape = RoundedCornerShape(20.dp),
-                        cornerRadius = 20.dp,
-                    )
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                    .testTag("portrait_blur_style_row"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            PortraitBlurStyle.entries.forEach { style ->
-                val active = blurStyle == style
-                Text(
-                    text = stringResource(style.labelRes),
-                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
                     fontSize = 11.sp,
-                    color = if (active) accent else CameraTextPrimary,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                )
+                Text(
+                    text = fpsLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                    color = CameraTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
                     modifier =
-                        Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(if (active) Color(0x28FFFFFF) else Color.Transparent)
-                            .then(
-                                if (active) {
-                                    Modifier.border(
-                                        1.dp,
-                                        LiquidGlassSpecularBorder,
-                                        RoundedCornerShape(14.dp),
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .clickable { onSelectBlurStyle(style) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                            .testTag("portrait_blur_${style.name.lowercase()}"),
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x22FFFFFF))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text =
+                        if (isFocusLocked) stringResource(R.string.label_portrait_focus_locked)
+                        else stringResource(R.string.label_cinematic_rack),
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                    color = if (isFocusLocked) accent else CameraTextSecondary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                )
+                Text(
+                    text = String.format(Locale.US, "f/%.1f", clampedAperture),
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    modifier =
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(accent.copy(alpha = 0.20f))
+                            .border(1.dp, accent.copy(alpha = 0.50f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
             }
         }
 
-        // Row 2: Aperture Depth Pill + 6 iPhone Portrait Lighting Modes
         Row(
-            modifier =
-                Modifier.liquidGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        cornerRadius = 22.dp,
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Aperture depth pill (ƒ/2.8)
-            Box(
+            Text(
+                text = "f/1.4",
+                style = MaterialTheme.typography.labelSmall,
+                color = CameraTextMuted,
+                fontSize = 9.sp,
+            )
+            Slider(
+                value = clampedAperture,
+                onValueChange = onApertureChange,
+                valueRange = 1.4f..8.0f,
+                colors =
+                    SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = CameraGlassBorder,
+                    ),
                 modifier =
-                    Modifier.clip(RoundedCornerShape(16.dp))
-                        .background(
-                            if (showDepthSlider) accent.copy(alpha = 0.25f)
-                            else Color(0x24FFFFFF)
-                        )
-                        .border(
-                            1.dp,
-                            if (showDepthSlider) accent else Color(0x55FFFFFF),
-                            RoundedCornerShape(16.dp),
-                        )
-                        .clickable(onClick = onToggleDepth)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("portrait_depth_toggle"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = String.format(Locale.US, "ƒ%.1f", aperture),
-                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
-                    color = accent,
-                    fontWeight = FontWeight.Bold,
+                    Modifier.weight(1f)
+                        .height(28.dp)
+                        .semantics { contentDescription = "Cinematic aperture depth" }
+                        .testTag("cinematic_aperture_slider"),
+            )
+            Text(
+                text = "f/8.0",
+                style = MaterialTheme.typography.labelSmall,
+                color = CameraTextMuted,
+                fontSize = 9.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProQuickControlsBar(
+    uiState: CameraUiState,
+    onManualIsoChange: (Int) -> Unit,
+    onResetIsoAuto: () -> Unit,
+    onManualShutterChange: (Long) -> Unit,
+    onResetShutterAuto: () -> Unit,
+    onManualFocusChange: (Float) -> Unit,
+    onResetAutoFocus: () -> Unit,
+    onSelectWhiteBalance: (WhiteBalanceMode) -> Unit,
+    onExposureChange: (Int) -> Unit,
+    onToggleRawCapture: () -> Unit,
+    onResetAllManual: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = LocalAccentColor.current
+    val caps = uiState.capabilities
+    val manual = uiState.manualControls
+    var activeTab by remember { mutableStateOf(QuickProTab.ISO) }
+
+    Column(
+        modifier =
+            modifier
+                .widthIn(max = 390.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    cornerRadius = 22.dp,
                 )
-            }
-
-            Spacer(modifier = Modifier.width(2.dp))
-
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("pro_quick_controls_bar"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PortraitLighting.entries.forEach { option ->
-                    val active = lighting == option
-                    Text(
-                        text = stringResource(option.labelRes),
-                        style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
-                        color = if (active) accent else CameraTextPrimary,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                QuickProTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    val valueBadge =
+                        when (tab) {
+                            QuickProTab.ISO -> if (manual.isIsoAuto) "A" else "${manual.isoValue}"
+                            QuickProTab.SHUTTER ->
+                                if (manual.isShutterAuto) "A"
+                                else formatShutterLabel(manual.shutterSpeedNs)
+                            QuickProTab.FOCUS -> if (manual.isManualFocus) "MF" else "AF"
+                            QuickProTab.WB -> manual.whiteBalance.label
+                            QuickProTab.EV -> String.format(Locale.US, "%+.1f", uiState.exposureEv)
+                        }
+                    val hasOverride =
+                        when (tab) {
+                            QuickProTab.ISO -> !manual.isIsoAuto
+                            QuickProTab.SHUTTER -> !manual.isShutterAuto
+                            QuickProTab.FOCUS -> manual.isManualFocus
+                            QuickProTab.WB -> manual.whiteBalance != WhiteBalanceMode.AUTO
+                            QuickProTab.EV -> uiState.exposureIndex != 0
+                        }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier =
-                            Modifier.clip(RoundedCornerShape(16.dp))
+                            Modifier.clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (active) Color(0x28FFFFFF) else Color.Transparent
+                                    if (selected) accent.copy(alpha = 0.24f)
+                                    else Color.Transparent
                                 )
                                 .then(
-                                    if (active) {
+                                    if (selected) {
                                         Modifier.border(
                                             1.dp,
-                                            LiquidGlassSpecularBorder,
-                                            RoundedCornerShape(16.dp),
+                                            accent.copy(alpha = 0.55f),
+                                            RoundedCornerShape(12.dp),
                                         )
                                     } else {
                                         Modifier
                                     }
                                 )
-                                .clickable { onSelectLighting(option) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("portrait_lighting_${option.name.lowercase()}"),
+                                .liquidPressClickable { activeTab = tab }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .testTag("quick_pro_tab_${tab.name.lowercase()}"),
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            fontSize = 10.sp,
+                            color = if (selected || hasOverride) accent else CameraTextSecondary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = valueBadge,
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            fontSize = 9.sp,
+                            color =
+                                if (hasOverride) accent else CameraTextPrimary.copy(alpha = 0.88f),
+                        )
+                    }
+                }
+
+                if (caps.supportsRawCapture) {
+                    Box(
+                        modifier =
+                            Modifier.clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (uiState.rawCaptureEnabled) accent.copy(alpha = 0.24f)
+                                    else Color(0x1EFFFFFF)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (uiState.rawCaptureEnabled) accent else Color(0x44FFFFFF),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .liquidPressClickable(onClick = onToggleRawCapture)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .testTag("quick_pro_raw_toggle"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "RAW",
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (uiState.rawCaptureEnabled) accent else CameraTextPrimary,
+                        )
+                    }
+                }
+            }
+
+            if (manual.hasAnyManualOverride || uiState.exposureIndex != 0) {
+                Box(
+                    modifier =
+                        Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x24FFFFFF))
+                            .liquidPressClickable(onClick = onResetAllManual)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("quick_pro_reset"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.action_reset),
+                        tint = CameraTextPrimary,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
         }
+
+        when (activeTab) {
+            QuickProTab.ISO -> {
+                if (!caps.supportsManualSensor) {
+                    Text(
+                        text = stringResource(R.string.pro_manual_unsupported),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CameraTextMuted,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuickAutoBadge(
+                            label = stringResource(R.string.pro_auto),
+                            isAuto = manual.isIsoAuto,
+                            accent = accent,
+                            onClick = onResetIsoAuto,
+                        )
+                        Slider(
+                            value =
+                                manual.isoValue
+                                    .toFloat()
+                                    .coerceIn(caps.isoMin.toFloat(), caps.isoMax.toFloat()),
+                            onValueChange = { onManualIsoChange(it.roundToInt()) },
+                            valueRange =
+                                caps.isoMin.toFloat()..caps.isoMax.toFloat()
+                                    .coerceAtLeast(caps.isoMin + 100f),
+                            colors =
+                                SliderDefaults.colors(
+                                    thumbColor = accent,
+                                    activeTrackColor = accent,
+                                    inactiveTrackColor = CameraGlassBorder,
+                                ),
+                            modifier = Modifier.weight(1f).height(28.dp).testTag("quick_pro_iso_slider"),
+                        )
+                        Text(
+                            text = if (manual.isIsoAuto) "AUTO" else "${manual.isoValue}",
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            color = if (manual.isIsoAuto) CameraTextSecondary else accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            QuickProTab.SHUTTER -> {
+                if (!caps.supportsManualSensor) {
+                    Text(
+                        text = stringResource(R.string.pro_manual_unsupported),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CameraTextMuted,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                } else {
+                    val minLog = ln(caps.exposureTimeMinNs.toDouble().coerceAtLeast(1.0)).toFloat()
+                    val maxLog =
+                        ln(
+                                caps.exposureTimeMaxNs
+                                    .coerceAtMost(500_000_000L)
+                                    .toDouble()
+                                    .coerceAtLeast(caps.exposureTimeMinNs + 10_000.0)
+                            )
+                            .toFloat()
+                    val curLog =
+                        ln(manual.shutterSpeedNs.toDouble().coerceAtLeast(1.0))
+                            .toFloat()
+                            .coerceIn(minLog, maxLog)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuickAutoBadge(
+                            label = stringResource(R.string.pro_auto),
+                            isAuto = manual.isShutterAuto,
+                            accent = accent,
+                            onClick = onResetShutterAuto,
+                        )
+                        Slider(
+                            value = curLog,
+                            onValueChange = { v -> onManualShutterChange(exp(v.toDouble()).toLong()) },
+                            valueRange = minLog..maxLog,
+                            colors =
+                                SliderDefaults.colors(
+                                    thumbColor = accent,
+                                    activeTrackColor = accent,
+                                    inactiveTrackColor = CameraGlassBorder,
+                                ),
+                            modifier = Modifier.weight(1f).height(28.dp).testTag("quick_pro_shutter_slider"),
+                        )
+                        Text(
+                            text =
+                                if (manual.isShutterAuto) "AUTO"
+                                else formatShutterLabel(manual.shutterSpeedNs),
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            color = if (manual.isShutterAuto) CameraTextSecondary else accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            QuickProTab.FOCUS -> {
+                if (caps.minFocusDistanceDiopters <= 0f) {
+                    Text(
+                        text = stringResource(R.string.pro_manual_unsupported),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CameraTextMuted,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuickAutoBadge(
+                            label = stringResource(R.string.pro_af),
+                            isAuto = !manual.isManualFocus,
+                            accent = accent,
+                            onClick = onResetAutoFocus,
+                        )
+                        Slider(
+                            value =
+                                manual.focusDistanceDiopters.coerceIn(
+                                    0f,
+                                    caps.minFocusDistanceDiopters,
+                                ),
+                            onValueChange = onManualFocusChange,
+                            valueRange = 0f..caps.minFocusDistanceDiopters,
+                            colors =
+                                SliderDefaults.colors(
+                                    thumbColor = accent,
+                                    activeTrackColor = accent,
+                                    inactiveTrackColor = CameraGlassBorder,
+                                ),
+                            modifier = Modifier.weight(1f).height(28.dp).testTag("quick_pro_focus_slider"),
+                        )
+                        Text(
+                            text =
+                                if (!manual.isManualFocus) "AF"
+                                else if (manual.focusDistanceDiopters < 0.25f) "∞"
+                                else String.format(Locale.US, "%.1fD", manual.focusDistanceDiopters),
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            color = if (!manual.isManualFocus) CameraTextSecondary else accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            QuickProTab.WB -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    caps.supportedWhiteBalances.forEach { wb ->
+                        val active = manual.whiteBalance == wb
+                        Box(
+                            modifier =
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (active) accent.copy(alpha = 0.24f) else Color(0x20FFFFFF)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (active) accent else Color(0x44FFFFFF),
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .liquidPressClickable { onSelectWhiteBalance(wb) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = wb.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) accent else CameraTextPrimary,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            QuickProTab.EV -> {
+                val minIdx = caps.exposureMinIndex
+                val maxIdx = caps.exposureMaxIndex
+                if (maxIdx > minIdx) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        QuickAutoBadge(
+                            label = "0.0",
+                            isAuto = uiState.exposureIndex == 0,
+                            accent = accent,
+                            onClick = { onExposureChange(0) },
+                        )
+                        Slider(
+                            value = uiState.exposureIndex.toFloat(),
+                            onValueChange = { onExposureChange(it.toInt()) },
+                            valueRange = minIdx.toFloat()..maxIdx.toFloat(),
+                            colors =
+                                SliderDefaults.colors(
+                                    thumbColor = accent,
+                                    activeTrackColor = accent,
+                                    inactiveTrackColor = CameraGlassBorder,
+                                ),
+                            modifier = Modifier.weight(1f).height(28.dp).testTag("quick_pro_ev_slider"),
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%+.1f EV", uiState.exposureEv),
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                            color = if (uiState.exposureIndex == 0) CameraTextSecondary else accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAutoBadge(
+    label: String,
+    isAuto: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier =
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .background(if (isAuto) accent else Color(0x26FFFFFF))
+                .border(
+                    1.dp,
+                    if (isAuto) accent else Color(0x55FFFFFF),
+                    RoundedCornerShape(10.dp),
+                )
+                .liquidPressClickable(onClick = onClick)
+                .padding(horizontal = 9.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isAuto) CameraBlack else CameraTextPrimary,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
@@ -797,7 +1208,7 @@ private fun LiquidGlassCircleButton(
             Modifier.minimumInteractiveComponentSize()
                 .size(sizeDp)
                 .liquidGlassSurface(shape = CircleShape, cornerRadius = sizeDp / 2)
-                .clickable(enabled = enabled, onClick = onClick)
+                .liquidPressClickable(enabled = enabled, onClick = onClick)
                 .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
@@ -840,7 +1251,10 @@ private fun CompactLiquidZoomPill(
 
             Box(
                 modifier =
-                    Modifier.scale(pillScale)
+                    Modifier.graphicsLayer {
+                            scaleX = pillScale
+                            scaleY = pillScale
+                        }
                         .height(30.dp)
                         .clip(RoundedCornerShape(15.dp))
                         .then(
@@ -855,7 +1269,7 @@ private fun CompactLiquidZoomPill(
                                 Modifier
                             }
                         )
-                        .clickable {
+                        .liquidPressClickable {
                             if (isSelected) onExpandFromActive() else onZoomPresetSelected(stop)
                         }
                         .padding(horizontal = if (isSelected) 11.dp else 9.dp)
@@ -893,6 +1307,7 @@ private fun CurvedZoomArcSlider(
     zoomRatio: Float,
     minZoom: Float,
     maxZoom: Float,
+    onTapZoomRatio: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
@@ -912,7 +1327,7 @@ private fun CurvedZoomArcSlider(
     val mmPaint =
         remember(density) {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb(175, 225, 228, 232)
+                color = android.graphics.Color.argb(180, 225, 228, 232)
                 textAlign = Paint.Align.CENTER
                 textSize = with(density) { 9.5.sp.toPx() }
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
@@ -948,6 +1363,40 @@ private fun CurvedZoomArcSlider(
         modifier =
             modifier
                 .semantics { contentDescription = wheelCd }
+                .pointerInput(zoomRatio, minZoom, maxZoom, arcLabels) {
+                    detectTapGestures { offset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val sagitta = ZOOM_WHEEL_SAGITTA.toPx()
+                        val halfW = w / 2f
+                        val radius = (halfW * halfW + sagitta * sagitta) / (2f * sagitta)
+                        val cx = halfW
+                        val cy = radius
+                        val tapAngleDeg =
+                            Math.toDegrees(
+                                atan2((offset.x - cx).toDouble(), (cy - offset.y).toDouble())
+                            ).toFloat()
+                        val curOctave = ln(zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
+                        val tappedOctave = curOctave + (tapAngleDeg / DEGREES_PER_OCTAVE)
+                        val tappedRatio = exp(tappedOctave * ln(2f)).coerceIn(minZoom, maxZoom)
+
+                        val nearestLabel =
+                            arcLabels.minByOrNull { label ->
+                                val labelOct = ln(label.ratio) / ln(2f)
+                                val labelAngle = (labelOct - curOctave) * DEGREES_PER_OCTAVE
+                                abs(labelAngle - tapAngleDeg)
+                            }
+                        val target =
+                            if (nearestLabel != null) {
+                                val labelOct = ln(nearestLabel.ratio) / ln(2f)
+                                val labelAngle = (labelOct - curOctave) * DEGREES_PER_OCTAVE
+                                if (abs(labelAngle - tapAngleDeg) <= 7.5f) nearestLabel.ratio
+                                else tappedRatio
+                            } else {
+                                tappedRatio
+                            }
+                        onTapZoomRatio(target)
+                    }
+                }
                 .testTag("zoom_curved_wheel")
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -957,11 +1406,13 @@ private fun CurvedZoomArcSlider(
             val radius = (halfW * halfW + sagitta * sagitta) / (2f * sagitta)
             val cx = halfW
             val cy = radius
+            val maxVisibleAngle =
+                (Math.toDegrees(atan2(halfW.toDouble(), (radius - sagitta).toDouble())).toFloat() -
+                    1.5f)
+                    .coerceAtLeast(18f)
 
             val currentOctave = ln(zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
-            val maxVisibleAngle = 41f
 
-            // Linear ratio ticks projected onto logarithmic arc angles -> wide 1x–2x, compact 5x–10x
             ticks.forEach { tick ->
                 val tickOctave = ln(tick.ratio) / ln(2f)
                 val deltaAngle = (tickOctave - currentOctave) * DEGREES_PER_OCTAVE
@@ -1002,7 +1453,7 @@ private fun CurvedZoomArcSlider(
                             numberPaint,
                         )
                         stop.focalMm?.let { mmText ->
-                            mmPaint.alpha = (190 * edgeAlpha).toInt()
+                            mmPaint.alpha = (195 * edgeAlpha).toInt()
                             drawContext.canvas.nativeCanvas.drawText(
                                 mmText,
                                 cx,
@@ -1014,12 +1465,11 @@ private fun CurvedZoomArcSlider(
                 }
             }
 
-            // Fixed gold needle at the top-center apex overlapping the apex ticks
             drawLine(
                 color = accent,
                 start = Offset(cx, 1.5.dp.toPx()),
                 end = Offset(cx, 15.5.dp.toPx()),
-                strokeWidth = 2.4.dp.toPx(),
+                strokeWidth = 2.5.dp.toPx(),
                 cap = StrokeCap.Round,
             )
         }
@@ -1033,15 +1483,30 @@ private fun LiquidModeCarousel(
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
+    val density = LocalDensity.current
     val modes = CameraMode.entries
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedMode.ordinal)
+    val selectedIdx = selectedMode.ordinal.coerceIn(0, modes.lastIndex)
 
-    LaunchedEffect(selectedMode) {
-        listState.animateScrollToItem(index = (selectedMode.ordinal - 1).coerceAtLeast(0))
-    }
+    val tabOffsetsPx = remember { mutableStateListOf(*Array(modes.size) { 0 }) }
+    val tabWidthsPx = remember { mutableStateListOf(*Array(modes.size) { 0 }) }
 
-    LazyRow(
-        state = listState,
+    val targetOffsetPx = tabOffsetsPx[selectedIdx]
+    val targetWidthPx = tabWidthsPx[selectedIdx]
+
+    val animatedOffsetPx by
+        animateFloatAsState(
+            targetValue = targetOffsetPx.toFloat(),
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+            label = "modePillSlideX",
+        )
+    val animatedWidthPx by
+        animateFloatAsState(
+            targetValue = targetWidthPx.toFloat(),
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+            label = "modePillWidth",
+        )
+
+    Box(
         modifier =
             modifier
                 .height(38.dp)
@@ -1049,47 +1514,90 @@ private fun LiquidModeCarousel(
                     shape = RoundedCornerShape(20.dp),
                     cornerRadius = 20.dp,
                 )
+                .pointerInput(selectedIdx) {
+                    var totalDx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDx = 0f },
+                        onHorizontalDrag = { _, dragAmount -> totalDx += dragAmount },
+                        onDragEnd = {
+                            if (totalDx < -28f && selectedIdx < modes.lastIndex) {
+                                onSelectMode(modes[selectedIdx + 1])
+                            } else if (totalDx > 28f && selectedIdx > 0) {
+                                onSelectMode(modes[selectedIdx - 1])
+                            }
+                        },
+                    )
+                }
+                .padding(horizontal = 4.dp, vertical = 4.dp)
                 .testTag("camera_mode_carousel"),
-        contentPadding = PaddingValues(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.CenterStart,
     ) {
-        itemsIndexed(modes) { _, mode ->
-            val selected = mode == selectedMode
-            val textColor by
-                animateColorAsState(
-                    targetValue = if (selected) accent else CameraTextPrimary,
-                    label = "modeTextColor",
-                )
-            val labelText = stringResource(mode.labelRes)
+        // Sliding Liquid Glass highlight pill behind the active mode
+        if (animatedWidthPx > 4f) {
+            val widthDp = with(density) { animatedWidthPx.toDp() }
             Box(
                 modifier =
-                    Modifier.height(30.dp)
+                    Modifier.offset { IntOffset(animatedOffsetPx.roundToInt(), 0) }
+                        .width(widthDp)
+                        .height(30.dp)
                         .clip(RoundedCornerShape(15.dp))
-                        .then(
-                            if (selected) {
-                                Modifier.background(accent.copy(alpha = 0.21f))
-                                    .border(
-                                        width = 1.dp,
-                                        color = accent.copy(alpha = 0.65f),
-                                        shape = RoundedCornerShape(15.dp),
-                                    )
-                            } else {
-                                Modifier
-                            }
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to accent.copy(alpha = 0.28f),
+                                0.55f to accent.copy(alpha = 0.16f),
+                                1.0f to accent.copy(alpha = 0.22f),
+                            )
                         )
-                        .clickable { onSelectMode(mode) }
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .testTag("mode_tab_${mode.name.lowercase()}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = labelText,
-                    style = MaterialTheme.typography.labelMedium.copy(shadow = LiquidTextShadow),
-                    fontSize = 12.sp,
-                    color = textColor,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                )
+                        .border(
+                            width = 1.dp,
+                            brush =
+                                Brush.linearGradient(
+                                    0.0f to accent.copy(alpha = 0.85f),
+                                    0.5f to accent.copy(alpha = 0.42f),
+                                    1.0f to Color.White.copy(alpha = 0.55f),
+                                ),
+                            shape = RoundedCornerShape(15.dp),
+                        )
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            modes.forEachIndexed { idx, mode ->
+                val selected = mode == selectedMode
+                val textColor by
+                    animateColorAsState(
+                        targetValue = if (selected) accent else CameraTextPrimary,
+                        animationSpec = tween(160),
+                        label = "modeTextColor",
+                    )
+                val labelText = stringResource(mode.labelRes)
+                Box(
+                    modifier =
+                        Modifier.weight(1f)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .onGloballyPositioned { coords ->
+                                tabOffsetsPx[idx] = coords.positionInParent().x.roundToInt()
+                                tabWidthsPx[idx] = coords.size.width
+                            }
+                            .liquidPressClickable(pressedScale = 0.94f) { onSelectMode(mode) }
+                            .testTag("mode_tab_${mode.name.lowercase()}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = labelText,
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(shadow = LiquidTextShadow),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        color = textColor,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
@@ -1110,8 +1618,8 @@ fun IosShutterButton(
 
     val outerScale by
         animateFloatAsState(
-            targetValue = if (isPressed) 0.94f else 1f,
-            animationSpec = spring(dampingRatio = 0.6f),
+            targetValue = if (isPressed && enabled) 0.91f else 1f,
+            animationSpec = spring(dampingRatio = 0.60f, stiffness = Spring.StiffnessMedium),
             label = "shutterOuterScale",
         )
 
@@ -1120,29 +1628,83 @@ fun IosShutterButton(
             targetValue =
                 when {
                     isRecording -> 28.dp
-                    isPressed -> 52.dp
-                    else -> 60.dp
+                    isPressed && enabled -> 50.dp
+                    else -> 58.dp
                 },
-            animationSpec = spring(dampingRatio = 0.7f),
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
             label = "shutterCoreSize",
         )
 
     val coreCorner by
         animateDpAsState(
-            targetValue = if (isRecording) 8.dp else 32.dp,
-            animationSpec = spring(dampingRatio = 0.7f),
+            targetValue = if (isRecording) 9.dp else 32.dp,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
             label = "shutterCoreCorner",
         )
 
-    val coreColor by
-        animateColorAsState(
-            targetValue =
-                when {
-                    isCountdownActive -> accent
-                    isVideoMode -> CameraRed
-                    else -> CameraTextPrimary
-                },
-            label = "shutterCoreColor",
+    val pressGlowAlpha by
+        animateFloatAsState(
+            targetValue = if (isPressed && enabled) 0.58f else 0.24f,
+            animationSpec = tween(140),
+            label = "shutterGlowAlpha",
+        )
+
+    val coreBrush =
+        when {
+            !enabled ->
+                Brush.radialGradient(
+                    0.0f to Color(0x889BA3B0),
+                    1.0f to Color(0x555E6470),
+                )
+            isCountdownActive ->
+                Brush.radialGradient(
+                    0.0f to Color(0xFFFFF5D4),
+                    0.45f to accent,
+                    1.0f to accent.copy(alpha = 0.88f),
+                )
+            isVideoMode ->
+                Brush.radialGradient(
+                    0.0f to Color(0xFFFF726A),
+                    0.56f to Color(0xFFEA2828),
+                    1.0f to Color(0xFFB41212),
+                )
+            else ->
+                Brush.radialGradient(
+                    0.0f to Color(0xF8FFFFFF),
+                    0.62f to Color(0xDCF0F5FD),
+                    1.0f to Color(0xB4D3DFEF),
+                )
+        }
+
+    val coreBorderBrush =
+        when {
+            isVideoMode ->
+                Brush.linearGradient(
+                    0.0f to Color(0xEEFFC4BE),
+                    0.5f to Color(0x66FF4E45),
+                    1.0f to Color(0xBBFF9A92),
+                )
+            isCountdownActive ->
+                Brush.linearGradient(
+                    0.0f to Color(0xEEFFFFFF),
+                    0.5f to accent.copy(alpha = 0.55f),
+                    1.0f to Color(0xBBFFF3D0),
+                )
+            else ->
+                Brush.linearGradient(
+                    0.0f to Color(0xF5FFFFFF),
+                    0.35f to Color(0x88DCEEFF),
+                    0.7f to Color(0x36FFFFFF),
+                    1.0f to Color(0xBBFFF4DC),
+                )
+        }
+
+    val outerRimBrush =
+        Brush.linearGradient(
+            0.0f to Color(0xE8FFFFFF),
+            0.28f to Color(0x64DCEEFF),
+            0.62f to Color(0x32FFFFFF),
+            1.0f to Color(0xBAFFF2D8),
         )
 
     val cdText =
@@ -1155,10 +1717,20 @@ fun IosShutterButton(
     Box(
         modifier =
             modifier
-                .scale(outerScale)
-                .size(74.dp)
+                .graphicsLayer {
+                    scaleX = outerScale
+                    scaleY = outerScale
+                }
+                .size(78.dp)
                 .clip(CircleShape)
-                .border(width = 3.5.dp, color = CameraTextPrimary, shape = CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        0.0f to Color(0x28FFFFFF),
+                        0.68f to Color(0x16DCEEFF),
+                        1.0f to Color(0x400A0D14),
+                    )
+                )
+                .border(width = 2.dp, brush = outerRimBrush, shape = CircleShape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -1169,13 +1741,43 @@ fun IosShutterButton(
                 .testTag("shutter_button"),
         contentAlignment = Alignment.Center,
     ) {
+        // Specular refractive optical glass bezel & inner ring highlights
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val insetPx = 5.dp.toPx()
+            drawCircle(
+                brush =
+                    Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = pressGlowAlpha),
+                        0.45f to Color.Transparent,
+                        1.0f to Color.Black.copy(alpha = 0.22f),
+                    ),
+                radius = (size.minDimension / 2f) - insetPx,
+                style = Stroke(width = 1.6.dp.toPx()),
+            )
+        }
+
+        // Inner Liquid Glass Dome / Recording Stop Core
+        val coreShape = RoundedCornerShape(coreCorner)
         Box(
             modifier =
                 Modifier.size(coreSize)
-                    .clip(RoundedCornerShape(coreCorner))
-                    .background(if (enabled) coreColor else Color.Gray),
+                    .clip(coreShape)
+                    .background(brush = coreBrush)
+                    .border(width = 1.3.dp, brush = coreBorderBrush, shape = coreShape),
             contentAlignment = Alignment.Center,
         ) {
+            Box(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                0.0f to Color(0x6EFFFFFF),
+                                0.36f to Color(0x1AFFFFFF),
+                                0.72f to Color.Transparent,
+                                1.0f to Color(0x22000000),
+                            )
+                        )
+            )
             if (isCountdownActive) {
                 Icon(
                     imageVector = Icons.Rounded.Stop,

@@ -7,8 +7,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -91,6 +96,7 @@ import com.example.ui.components.TopControlBar
 import com.example.ui.components.ViewfinderStage
 import com.example.ui.components.formatZoomLabel
 import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.liquidPressClickable
 import com.example.ui.theme.CameraBlack
 import com.example.ui.theme.CameraGlassBorder
 import com.example.ui.theme.CameraSurface
@@ -159,7 +165,7 @@ fun CameraScreen(
         uiState.isFrontCamera,
         uiState.selectedLensId,
         uiState.mode.isVideoMode,
-        uiState.mode == CameraMode.SLO_MO,
+        uiState.mode == CameraMode.CINEMATIC,
         uiState.videoResolution,
         uiState.videoBitrate,
         uiState.stabilizationMode,
@@ -237,8 +243,27 @@ fun CameraScreen(
             // Full-Screen Integrated Gallery (Grid + Swipeable Viewer + EXIF + Save Copy)
             AnimatedVisibility(
                 visible = uiState.isGalleryOpen,
-                enter = fadeIn() + slideInVertically { it / 8 },
-                exit = fadeOut() + slideOutVertically { it / 8 },
+                enter =
+                    fadeIn(tween(200)) +
+                        scaleIn(
+                            initialScale = 0.97f,
+                            animationSpec =
+                                spring(
+                                    dampingRatio = 0.88f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                        ) +
+                        slideInVertically(
+                            animationSpec =
+                                spring(
+                                    dampingRatio = 0.88f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )
+                        ) { it / 10 },
+                exit =
+                    fadeOut(tween(150)) +
+                        scaleOut(targetScale = 0.97f, animationSpec = tween(150)) +
+                        slideOutVertically(animationSpec = tween(150)) { it / 10 },
             ) {
                 GalleryScreen(
                     items = uiState.capturedItems,
@@ -255,8 +280,27 @@ fun CameraScreen(
             // Dedicated Persistent Settings Screen
             AnimatedVisibility(
                 visible = uiState.isSettingsOpen,
-                enter = fadeIn() + slideInVertically { it / 8 },
-                exit = fadeOut() + slideOutVertically { it / 8 },
+                enter =
+                    fadeIn(tween(200)) +
+                        scaleIn(
+                            initialScale = 0.97f,
+                            animationSpec =
+                                spring(
+                                    dampingRatio = 0.88f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                        ) +
+                        slideInVertically(
+                            animationSpec =
+                                spring(
+                                    dampingRatio = 0.88f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )
+                        ) { it / 10 },
+                exit =
+                    fadeOut(tween(150)) +
+                        scaleOut(targetScale = 0.97f, animationSpec = tween(150)) +
+                        slideOutVertically(animationSpec = tween(150)) { it / 10 },
             ) {
                 SettingsScreen(
                     uiState = uiState,
@@ -303,7 +347,6 @@ private fun PortraitCameraLayout(
                 uiState = uiState,
                 onFlashClick = viewModel::cycleFlash,
                 onToggleHdr = viewModel::toggleHdr,
-                onToggleLevel = viewModel::toggleLevel,
                 onFormatBadgeClick = viewModel::cycleTopFormatBadge,
                 onStabilizationClick = viewModel::cycleStabilizationMode,
                 onColorStylesToggle = { viewModel.toggleDrawer(DrawerSection.COLOR_STYLES) },
@@ -388,15 +431,24 @@ private fun PortraitCameraLayout(
             LiquidGlassZoomDeck(
                 uiState = uiState,
                 onZoomDragDelta = viewModel::dragZoomBy,
+                onZoomFling = viewModel::flingZoomBy,
                 onZoomPresetSelected = viewModel::animateZoomTo,
                 onZoomDragStart = viewModel::onZoomDragStart,
                 onZoomDragEnd = viewModel::onZoomDragEnd,
+                onWheelTouch = viewModel::touchZoomWheel,
                 onToggleDial = viewModel::setZoomDialExpanded,
                 onSelectMode = viewModel::selectMode,
-                onSelectPortraitLighting = viewModel::setPortraitLighting,
-                onSelectPortraitBlurStyle = viewModel::setPortraitBlurStyle,
-                onPortraitApertureChange = viewModel::setPortraitAperture,
-                onTogglePortraitDepth = viewModel::togglePortraitDepthSlider,
+                onManualIsoChange = viewModel::setManualIso,
+                onResetIsoAuto = viewModel::resetIsoAuto,
+                onManualShutterChange = viewModel::setManualShutter,
+                onResetShutterAuto = viewModel::resetShutterAuto,
+                onManualFocusChange = viewModel::setManualFocus,
+                onResetAutoFocus = viewModel::resetAutoFocus,
+                onSelectWhiteBalance = viewModel::setWhiteBalance,
+                onExposureChange = viewModel::setExposureIndex,
+                onToggleRawCapture = viewModel::toggleRawCapture,
+                onResetAllManual = viewModel::resetAllManualControls,
+                onCinematicApertureChange = viewModel::setPortraitAperture,
                 onShutterClick = onShutterClick,
                 onFlipCamera = viewModel::flipCamera,
                 onOpenGallery = {
@@ -437,7 +489,6 @@ private fun LandscapeCameraLayout(
                     uiState = uiState,
                     onFlashClick = viewModel::cycleFlash,
                     onToggleHdr = viewModel::toggleHdr,
-                    onToggleLevel = viewModel::toggleLevel,
                     onFormatBadgeClick = viewModel::cycleTopFormatBadge,
                     onStabilizationClick = viewModel::cycleStabilizationMode,
                     onColorStylesToggle = { viewModel.toggleDrawer(DrawerSection.COLOR_STYLES) },
@@ -525,20 +576,32 @@ private fun LandscapeCameraLayout(
                         Modifier.align(Alignment.BottomCenter)
                             .navigationBarsPadding()
                             .padding(bottom = 14.dp)
-                            .widthIn(max = 340.dp)
+                            .widthIn(max = 420.dp)
                             .liquidGlassSurface(
                                 shape = RoundedCornerShape(24.dp),
                                 cornerRadius = 24.dp,
                             )
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = "${formatZoomLabel(uiState.zoomRatio)}x",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = accent,
-                    )
+                    uiState.zoomStops.forEach { stop ->
+                        val active = kotlin.math.abs(uiState.zoomRatio - stop) < 0.25f
+                        Text(
+                            text = "${formatZoomLabel(stop)}x",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (active) accent else CameraTextPrimary,
+                            modifier =
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (active) accent.copy(alpha = 0.22f)
+                                        else Color.Transparent
+                                    )
+                                    .liquidPressClickable { viewModel.animateZoomTo(stop) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                     Slider(
                         value = uiState.zoomRatio,
                         onValueChange = viewModel::setZoomRatio,
@@ -552,6 +615,11 @@ private fun LandscapeCameraLayout(
                                 inactiveTrackColor = CameraGlassBorder,
                             ),
                         modifier = Modifier.weight(1f).testTag("landscape_zoom_slider"),
+                    )
+                    Text(
+                        text = "${formatZoomLabel(uiState.zoomRatio)}x",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent,
                     )
                 }
             }

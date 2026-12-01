@@ -76,7 +76,7 @@ class ZoomController(context: Context) {
                 val shouldAcceptHardwareRatio =
                     !_state.value.isAnimating &&
                         !_state.value.isInteracting &&
-                        (now - lastTouchSyncTimeMs > 180L)
+                        (now - lastTouchSyncTimeMs > 450L)
                 _state.update { current ->
                     current.copy(
                         zoomRatio = if (shouldAcceptHardwareRatio) zs.zoomRatio else current.zoomRatio,
@@ -171,11 +171,67 @@ class ZoomController(context: Context) {
         val curOct = ln(snap.zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
         val minOct = ln(minZ) / ln(2f)
         val maxOct = ln(maxZ) / ln(2f)
-        val octaveDelta = -dragPx / pixelsPerOctave
+        val octaveDelta = -dragPx / pixelsPerOctave.coerceAtLeast(24f)
         val nextOct = (curOct + octaveDelta).coerceIn(minOct, maxOct)
         val nextZoom = exp(nextOct * ln(2f)).coerceIn(minZ, maxZ)
-        setZoomRatioImmediate(nextZoom)
+        if (abs(nextZoom - snap.zoomRatio) >= 0.0008f) {
+            setZoomRatioImmediate(nextZoom)
+        }
         return nextOct
+    }
+
+    /**
+     * Smooth exponential-decay fling in logarithmic octave space when the user flicks the zoom wheel.
+     */
+    fun flingByOctaveVelocity(
+        scope: CoroutineScope,
+        velocityPxPerSec: Float,
+        pixelsPerOctave: Float = 215f,
+    ) {
+        if (abs(velocityPxPerSec) < 120f) return
+        val snap = _state.value
+        val minZ = snap.minZoomRatio.coerceAtLeast(0.5f)
+        val maxZ = snap.maxZoomRatio.coerceAtLeast(minZ + 0.1f)
+        val minOct = ln(minZ) / ln(2f)
+        val maxOct = ln(maxZ) / ln(2f)
+        var currentOct = (ln(snap.zoomRatio.coerceAtLeast(0.1f)) / ln(2f)).coerceIn(minOct, maxOct)
+        var octVelocity = (-velocityPxPerSec / pixelsPerOctave.coerceAtLeast(24f)).coerceIn(-6.5f, 6.5f)
+
+        animationJob?.cancel()
+        animationJob =
+            scope.launch {
+                _state.update { it.copy(isAnimating = true, isInteracting = false) }
+                var lastNs = System.nanoTime()
+                try {
+                    while (abs(octVelocity) > 0.04f) {
+                        delay(8L)
+                        val nowNs = System.nanoTime()
+                        val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.002f, 0.04f)
+                        lastNs = nowNs
+
+                        currentOct = (currentOct + octVelocity * dt).coerceIn(minOct, maxOct)
+                        octVelocity *= exp(-6.2f * dt)
+
+                        val nextZoom = exp(currentOct * ln(2f)).coerceIn(minZ, maxZ)
+                        lastTouchSyncTimeMs = System.currentTimeMillis()
+                        _state.update {
+                            it.copy(
+                                zoomRatio = nextZoom,
+                                linearZoom = ratioToLinearApprox(nextZoom, minZ, maxZ),
+                            )
+                        }
+                        dispatchZoomToCamera(nextZoom)
+
+                        if ((currentOct <= minOct && octVelocity < 0f) ||
+                            (currentOct >= maxOct && octVelocity > 0f)
+                        ) {
+                            break
+                        }
+                    }
+                } finally {
+                    _state.update { it.copy(isAnimating = false) }
+                }
+            }
     }
 
     /**

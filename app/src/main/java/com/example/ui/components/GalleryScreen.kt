@@ -3,6 +3,13 @@ package com.example.ui.components
 import android.content.Intent
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -136,29 +143,37 @@ fun GalleryScreen(
     }
 
     Box(modifier = modifier.fillMaxSize().background(CameraBlack).testTag("gallery_screen")) {
-        if (selectedIndex == null || filteredItems.isEmpty()) {
-            // Grid Media Browser
-            Column(
-                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
-            ) {
-                // Header
-                Row(
-                    modifier =
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+        AnimatedContent(
+            targetState = selectedIndex == null || filteredItems.isEmpty(),
+            transitionSpec = {
+                (fadeIn(tween(190)) + scaleIn(initialScale = 0.97f)) togetherWith
+                    (fadeOut(tween(150)) + scaleOut(targetScale = 0.98f))
+            },
+            label = "galleryGridViewerSwitch",
+        ) { showGrid ->
+            if (showGrid) {
+                // Grid Media Browser
+                Column(
+                    modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
                 ) {
-                    Box(
+                    // Header
+                    Row(
                         modifier =
-                            Modifier.minimumInteractiveComponentSize()
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(CameraSurfaceElevated)
-                                .border(1.dp, CameraGlassBorder, CircleShape)
-                                .clickable(onClick = onClose)
-                                .testTag("gallery_close_button"),
-                        contentAlignment = Alignment.Center,
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        Box(
+                            modifier =
+                                Modifier.minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(CameraSurfaceElevated)
+                                    .border(1.dp, CameraGlassBorder, CircleShape)
+                                    .liquidPressClickable(onClick = onClose)
+                                    .testTag("gallery_close_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.cd_close_gallery),
@@ -203,7 +218,7 @@ fun GalleryScreen(
                                         if (selected) accent else CameraGlassBorder,
                                         RoundedCornerShape(16.dp),
                                     )
-                                    .clickable { activeTab = tab }
+                                    .liquidPressClickable { activeTab = tab }
                                     .padding(horizontal = 16.dp, vertical = 8.dp)
                                     .testTag("gallery_tab_${tab.name.lowercase()}"),
                             contentAlignment = Alignment.Center,
@@ -333,7 +348,7 @@ fun GalleryScreen(
         } else {
             // Full-Screen Swipeable Media Viewer
             val context = LocalContext.current
-            val safeInitial = selectedIndex.coerceIn(0, filteredItems.lastIndex)
+            val safeInitial = (selectedIndex ?: 0).coerceIn(0, filteredItems.lastIndex)
             val pagerState =
                 rememberPagerState(initialPage = safeInitial, pageCount = { filteredItems.size })
             val currentItem = filteredItems.getOrNull(pagerState.currentPage) ?: filteredItems.first()
@@ -472,6 +487,7 @@ fun GalleryScreen(
                 )
             }
         }
+        }
     }
 
     // EXIF / Capture Info Modal
@@ -581,7 +597,7 @@ private fun ViewerActionButton(
         modifier =
             Modifier.minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 4.dp)
                 .testTag(tag),
     ) {

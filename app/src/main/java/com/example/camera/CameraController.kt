@@ -171,14 +171,26 @@ class CameraController(
                     provider.unbindAll()
 
                     val preBindInfo = provider.getCameraInfo(selector)
-                    val supportsVideo = hasStandardVideoEncoderProfiles(preBindInfo)
+                    val hasValidEncoderProfiles = hasStandardVideoEncoderProfiles(preBindInfo)
+                    val supportsCodecFallback =
+                        !hasValidEncoderProfiles && hasCodecVideoFallbackSupport(preBindInfo)
+                    val supportsVideo = hasValidEncoderProfiles || supportsCodecFallback
                     val supportsHighSpeed =
-                        supportsVideo && hasHighSpeedVideoEncoderProfiles(preBindInfo)
-                    val supports4k = supportsVideo && has4kEncoderProfile(preBindInfo)
+                        hasValidEncoderProfiles && hasHighSpeedVideoEncoderProfiles(preBindInfo)
+                    val supports4k =
+                        if (hasValidEncoderProfiles) {
+                            has4kEncoderProfile(preBindInfo)
+                        } else {
+                            supportsCodecFallback && has4kCodecFallback(preBindInfo)
+                        }
                     val maxSupportedFps = resolveMaxSupportedFps(preBindInfo, supportsHighSpeed)
                     val supportedVideoOptions =
                         if (supportsVideo) {
-                            computeSupportedVideoOptions(preBindInfo, supportsHighSpeed)
+                            computeSupportedVideoOptions(
+                                cameraInfo = preBindInfo,
+                                supportsHighSpeed = supportsHighSpeed,
+                                useCodecCapabilitiesFallback = !hasValidEncoderProfiles,
+                            )
                         } else {
                             emptyList()
                         }
@@ -200,7 +212,7 @@ class CameraController(
                     val wantStabilization = stabilizationMode != VideoStabilizationMode.OFF
 
                     val hardwareCaps = inspectCamera2Hardware(preBindInfo)
-                    val supportsHdrVideo10Bit = supportsHdr10Video(preBindInfo)
+                    val supportsHdrVideo10Bit = false
                     val rawCaps =
                         runCatching {
                             ImageCapture.getImageCaptureCapabilities(preBindInfo)
@@ -296,9 +308,8 @@ class CameraController(
 
                     val wantsHighSpeed =
                         supportsHighSpeed &&
-                            (mode == CameraMode.SLO_MO ||
-                                (effectiveVideoOption.targetFps >= 120 &&
-                                    hasHighSpeedForResolution(preBindInfo, effectiveVideoOption)) ||
+                            ((effectiveVideoOption.targetFps >= 120 &&
+                                hasHighSpeedForResolution(preBindInfo, effectiveVideoOption)) ||
                                 (effectiveVideoOption == VideoResolutionOption.UHD_60 &&
                                     !supportsStandardAe60Fps(preBindInfo) &&
                                     hasHighSpeedForResolution(preBindInfo, effectiveVideoOption)))
@@ -312,9 +323,9 @@ class CameraController(
                                 preview = preview,
                                 videoResolution = effectiveVideoOption,
                                 videoBitrate = videoBitrate,
-                                isSlowMotion = mode == CameraMode.SLO_MO,
+                                isSlowMotion = false,
                                 enableVideoStabilization = wantStabilization && supportsVideoStab,
-                                enableHdr10Bit = false,
+                                useCodecCapabilitiesFallback = !hasValidEncoderProfiles,
                             )
                         } else if (mode.isVideoMode && supportsVideo) {
                             val videoCapture =
@@ -323,7 +334,7 @@ class CameraController(
                                     resolution = effectiveVideoOption,
                                     videoBitrate = videoBitrate,
                                     enableVideoStabilization = wantStabilization && supportsVideoStab,
-                                    enableHdr10Bit = hdrEnabled && supportsHdrVideo10Bit,
+                                    useCodecCapabilitiesFallback = !hasValidEncoderProfiles,
                                 )
                             videoCaptureUseCase = videoCapture
                             imageCaptureUseCase = null
@@ -617,15 +628,52 @@ class CameraController(
         )
     }
 
-    private fun supportsHdr10Video(cameraInfo: CameraInfo): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        return runCatching {
-            val supportedPreviewRanges = cameraInfo.querySupportedDynamicRanges(setOf(DynamicRange.HLG_10_BIT))
-            if (!supportedPreviewRanges.contains(DynamicRange.HLG_10_BIT)) return@runCatching false
-            val videoCaps = Recorder.getVideoCapabilities(cameraInfo)
-            videoCaps.getSupportedQualities(DynamicRange.HLG_10_BIT).isNotEmpty()
-        }.getOrDefault(false)
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun hasCodecVideoFallbackSupport(cameraInfo: CameraInfo): Boolean {
+        val cam2Info = runCatching { Camera2CameraInfo.from(cameraInfo) }.getOrNull() ?: return false
+        val camIdStr = cam2Info.cameraId
+        val camIdInt = camIdStr.toIntOrNull() ?: return false
+        if (!hasBaseCamcorderTemplate(camIdStr, camIdInt)) return false
+        val configMap =
+            cam2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: return false
+        val recorderSizes = configMap.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
+        val privateSizes = configMap.getOutputSizes(ImageFormat.PRIVATE) ?: emptyArray()
+        val has720 =
+            hasOutputSize(recorderSizes, privateSizes, 1280, 720) &&
+                hasAnyHardwareEncoderForSizeAndRate(1280, 720, 30.0)
+        val has1080 =
+            hasOutputSize(recorderSizes, privateSizes, 1920, 1080) &&
+                hasAnyHardwareEncoderForSizeAndRate(1920, 1080, 30.0)
+        return shouldAllowCodecVideoFallback(
+            hasBaseCamcorderTemplate = true,
+            hasHardwareEncoder = has1080 || has720,
+        )
     }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun has4kCodecFallback(cameraInfo: CameraInfo): Boolean {
+        val cam2Info = runCatching { Camera2CameraInfo.from(cameraInfo) }.getOrNull() ?: return false
+        val camIdStr = cam2Info.cameraId
+        val camIdInt = camIdStr.toIntOrNull() ?: return false
+        if (!hasBaseCamcorderTemplate(camIdStr, camIdInt)) return false
+        val configMap =
+            cam2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: return false
+        val recorderSizes = configMap.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
+        val privateSizes = configMap.getOutputSizes(ImageFormat.PRIVATE) ?: emptyArray()
+        return hasOutputSize(recorderSizes, privateSizes, 3840, 2160) &&
+            hasAnyHardwareEncoderForSizeAndRate(3840, 2160, 30.0)
+    }
+
+    private fun hasOutputSize(
+        recorderSizes: Array<Size>,
+        privateSizes: Array<Size>,
+        width: Int,
+        height: Int,
+    ): Boolean =
+        recorderSizes.any { it.width == width && it.height == height } ||
+            privateSizes.any { it.width == width && it.height == height }
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun queryLensesForFacing(
@@ -666,11 +714,12 @@ class CameraController(
     private fun computeSupportedVideoOptions(
         cameraInfo: CameraInfo,
         supportsHighSpeed: Boolean,
+        useCodecCapabilitiesFallback: Boolean,
     ): List<VideoResolutionOption> {
         val cam2Info = runCatching { Camera2CameraInfo.from(cameraInfo) }.getOrNull()
             ?: return listOf(VideoResolutionOption.FHD_30)
         val camIdStr = cam2Info.cameraId
-        val camIdInt = camIdStr.toIntOrNull() ?: return listOf(VideoResolutionOption.FHD_30)
+        val camIdInt = camIdStr.toIntOrNull()
         val configMap =
             cam2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 ?: return listOf(VideoResolutionOption.FHD_30)
@@ -681,29 +730,44 @@ class CameraController(
         }
 
         val supports720 =
-            hasValidatedVideoProfile(
-                camIdStr = camIdStr,
-                camIdInt = camIdInt,
-                quality = CamcorderProfile.QUALITY_720P,
-                recorderSizes = recorderSizes,
-                privateSizes = privateSizes,
-            )
+            if (!useCodecCapabilitiesFallback && camIdInt != null) {
+                hasValidatedVideoProfile(
+                    camIdStr = camIdStr,
+                    camIdInt = camIdInt,
+                    quality = CamcorderProfile.QUALITY_720P,
+                    recorderSizes = recorderSizes,
+                    privateSizes = privateSizes,
+                )
+            } else {
+                hasOutputSize(recorderSizes, privateSizes, 1280, 720) &&
+                    hasAnyHardwareEncoderForSizeAndRate(1280, 720, 30.0)
+            }
         val supports1080 =
-            hasValidatedVideoProfile(
-                camIdStr = camIdStr,
-                camIdInt = camIdInt,
-                quality = CamcorderProfile.QUALITY_1080P,
-                recorderSizes = recorderSizes,
-                privateSizes = privateSizes,
-            )
+            if (!useCodecCapabilitiesFallback && camIdInt != null) {
+                hasValidatedVideoProfile(
+                    camIdStr = camIdStr,
+                    camIdInt = camIdInt,
+                    quality = CamcorderProfile.QUALITY_1080P,
+                    recorderSizes = recorderSizes,
+                    privateSizes = privateSizes,
+                )
+            } else {
+                hasOutputSize(recorderSizes, privateSizes, 1920, 1080) &&
+                    hasAnyHardwareEncoderForSizeAndRate(1920, 1080, 30.0)
+            }
         val supports4k =
-            hasValidatedVideoProfile(
-                camIdStr = camIdStr,
-                camIdInt = camIdInt,
-                quality = CamcorderProfile.QUALITY_2160P,
-                recorderSizes = recorderSizes,
-                privateSizes = privateSizes,
-            )
+            if (!useCodecCapabilitiesFallback && camIdInt != null) {
+                hasValidatedVideoProfile(
+                    camIdStr = camIdStr,
+                    camIdInt = camIdInt,
+                    quality = CamcorderProfile.QUALITY_2160P,
+                    recorderSizes = recorderSizes,
+                    privateSizes = privateSizes,
+                )
+            } else {
+                hasOutputSize(recorderSizes, privateSizes, 3840, 2160) &&
+                    hasAnyHardwareEncoderForSizeAndRate(3840, 2160, 30.0)
+            }
 
         val camxRanges = cameraInfo.supportedFrameRateRanges
         val cam2AeRanges =
@@ -736,6 +800,7 @@ class CameraController(
 
         val hasHs1080x120 =
             supportsHighSpeed &&
+                camIdInt != null &&
                 hasHighSpeedSizeFps(configMap, hsSizes, 1920, 1080, 120) &&
                 hasValidatedVideoProfile(
                     camIdStr = camIdStr,
@@ -759,6 +824,7 @@ class CameraController(
         val uhdMinDurationNs = queryMinFrameDurationNs(configMap, 3840, 2160)
         val hasHs4k60 =
             supportsHighSpeed &&
+                camIdInt != null &&
                 hasHighSpeedSizeFps(configMap, hsSizes, 3840, 2160, 60) &&
                 hasValidatedVideoProfile(
                     camIdStr = camIdStr,
@@ -779,6 +845,7 @@ class CameraController(
 
         val hasHs4k120 =
             supportsHighSpeed &&
+                camIdInt != null &&
                 hasHighSpeedSizeFps(configMap, hsSizes, 3840, 2160, 120) &&
                 hasValidatedVideoProfile(
                     camIdStr = camIdStr,
@@ -885,7 +952,7 @@ class CameraController(
         resolution: VideoResolutionOption,
         videoBitrate: VideoBitrateOption,
         enableVideoStabilization: Boolean,
-        enableHdr10Bit: Boolean,
+        useCodecCapabilitiesFallback: Boolean,
     ): VideoCapture<Recorder> {
         val preferredQualities =
             when (resolution.resLabel) {
@@ -899,24 +966,15 @@ class CameraController(
                 FallbackStrategy.lowerQualityOrHigherThan(Quality.SD),
             )
         val safeBitrate = resolveClampedEncoderBitrate(resolution, videoBitrate.bitrateBps)
-        val recorderBuilder = Recorder.Builder().setQualitySelector(qualitySelector)
+        val recorderBuilder =
+            Recorder.Builder()
+                .setVideoCapabilitiesSource(resolveVideoCapabilitiesSource(!useCodecCapabilitiesFallback))
+                .setQualitySelector(qualitySelector)
         if (safeBitrate > 0) {
             recorderBuilder.setTargetVideoEncodingBitRate(safeBitrate)
         }
         val recorder = recorderBuilder.build()
-        val chosenDynamicRange =
-            if (enableHdr10Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val hlgSupported =
-                    runCatching {
-                        Recorder.getVideoCapabilities(cameraInfo)
-                            .getSupportedQualities(DynamicRange.HLG_10_BIT)
-                            .isNotEmpty()
-                    }.getOrDefault(false)
-                if (hlgSupported) DynamicRange.HLG_10_BIT else DynamicRange.SDR
-            } else {
-                DynamicRange.SDR
-            }
-        val builder = VideoCapture.Builder(recorder).setDynamicRange(chosenDynamicRange)
+        val builder = VideoCapture.Builder(recorder).setDynamicRange(DynamicRange.SDR)
         if (enableVideoStabilization) {
             builder.setVideoStabilizationEnabled(true)
         }
@@ -1121,6 +1179,40 @@ class CameraController(
     }
 
     @Suppress("DEPRECATION")
+    private fun hasBaseCamcorderTemplate(camIdStr: String, camIdInt: Int): Boolean {
+        val baseQualities =
+            intArrayOf(
+                CamcorderProfile.QUALITY_HIGH,
+                CamcorderProfile.QUALITY_LOW,
+                CamcorderProfile.QUALITY_1080P,
+                CamcorderProfile.QUALITY_720P,
+                CamcorderProfile.QUALITY_480P,
+            )
+        return baseQualities.any { quality ->
+            runCatching {
+                if (!CamcorderProfile.hasProfile(camIdInt, quality)) return@runCatching false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val allProfiles = CamcorderProfile.getAll(camIdStr, quality) ?: return@runCatching false
+                    allProfiles.videoProfiles.any { vp ->
+                        vp.width > 0 &&
+                            vp.height > 0 &&
+                            vp.bitrate > 0 &&
+                            vp.frameRate > 0 &&
+                            (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                                (vp.bitDepth == 8 && vp.hdrFormat == EncoderProfiles.VideoProfile.HDR_NONE))
+                    }
+                } else {
+                    val profile = CamcorderProfile.get(camIdInt, quality) ?: return@runCatching false
+                    profile.videoFrameWidth > 0 &&
+                        profile.videoFrameHeight > 0 &&
+                        profile.videoBitRate > 0 &&
+                        profile.videoFrameRate > 0
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun hasValidatedVideoProfile(
         camIdStr: String,
         camIdInt: Int,
@@ -1148,7 +1240,7 @@ class CameraController(
                         } else {
                             true
                         }
-                    } ?: allProfiles.videoProfiles.firstOrNull() ?: return@runCatching false
+                    } ?: return@runCatching false
                 width = videoProfile.width
                 height = videoProfile.height
                 mime = videoProfile.mediaType
@@ -1183,8 +1275,20 @@ class CameraController(
         height: Int,
         fps: Double,
     ): Boolean {
-        return hasHardwareOrValidEncoder(MediaFormat.MIMETYPE_VIDEO_AVC, width, height, fps.roundToInt()) ||
-            hasHardwareOrValidEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height, fps.roundToInt())
+        return hasEncoderForSpec(
+            mimeType = MediaFormat.MIMETYPE_VIDEO_AVC,
+            width = width,
+            height = height,
+            fps = fps.roundToInt(),
+            requireHardware = true,
+        ) ||
+            hasEncoderForSpec(
+                mimeType = MediaFormat.MIMETYPE_VIDEO_HEVC,
+                width = width,
+                height = height,
+                fps = fps.roundToInt(),
+                requireHardware = true,
+            )
     }
 
     private fun hasHardwareOrValidEncoder(
@@ -1192,16 +1296,29 @@ class CameraController(
         width: Int,
         height: Int,
         fps: Int,
+    ): Boolean = hasEncoderForSpec(mimeType, width, height, fps, requireHardware = true)
+
+    private fun hasEncoderForSpec(
+        mimeType: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        requireHardware: Boolean,
     ): Boolean {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         for (info in list.codecInfos) {
             if (!info.isEncoder) continue
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                if (info.isAlias || info.isSoftwareOnly || !info.isHardwareAccelerated) continue
-            } else {
+            if (requireHardware) {
                 val lowerName = info.name.lowercase()
-                if (lowerName.startsWith("omx.google.") || lowerName.startsWith("c2.android.")) {
+                if (
+                    lowerName.startsWith("omx.google.") ||
+                        lowerName.startsWith("c2.android.") ||
+                        lowerName.startsWith("c2.goldfish.")
+                ) {
                     continue
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (info.isAlias || info.isSoftwareOnly || !info.isHardwareAccelerated) continue
                 }
             }
             val matchedType =
@@ -1228,10 +1345,11 @@ class CameraController(
         videoBitrate: VideoBitrateOption,
         isSlowMotion: Boolean,
         enableVideoStabilization: Boolean,
-        enableHdr10Bit: Boolean,
+        useCodecCapabilitiesFallback: Boolean,
     ): Camera {
         val cameraInfo = provider.getCameraInfo(selector)
-        val highSpeedCaps = Recorder.getHighSpeedVideoCapabilities(cameraInfo)
+        val highSpeedCaps =
+            runCatching { Recorder.getHighSpeedVideoCapabilities(cameraInfo) }.getOrNull()
         val supportedQualities = highSpeedCaps?.getSupportedQualities(DynamicRange.SDR).orEmpty()
         if (supportedQualities.isNotEmpty()) {
             val chosenQuality =
@@ -1247,6 +1365,9 @@ class CameraController(
                 }
             val highSpeedRecorder =
                 Recorder.Builder()
+                    .setVideoCapabilitiesSource(
+                        resolveVideoCapabilitiesSource(!useCodecCapabilitiesFallback)
+                    )
                     .setQualitySelector(QualitySelector.from(chosenQuality))
                     .build()
             val highSpeedVideo =
@@ -1281,7 +1402,7 @@ class CameraController(
                 resolution = videoResolution,
                 videoBitrate = videoBitrate,
                 enableVideoStabilization = enableVideoStabilization,
-                enableHdr10Bit = enableHdr10Bit,
+                useCodecCapabilitiesFallback = useCodecCapabilitiesFallback,
             )
         videoCaptureUseCase = fallbackVideo
         imageCaptureUseCase = null
@@ -1617,8 +1738,20 @@ internal fun pickBestFpsPair(
     val maxLowerUpper = ranges.maxOf { it.second }
     val fallback = ranges.filter { it.second == maxLowerUpper }
     return if (preferConstant) {
-        fallback.maxByOrNull { it.first }
+    fallback.maxByOrNull { it.first }
     } else {
         fallback.minByOrNull { it.first }
     }
 }
+
+internal fun resolveVideoCapabilitiesSource(hasValidEncoderProfiles: Boolean): Int =
+    if (hasValidEncoderProfiles) {
+        Recorder.VIDEO_CAPABILITIES_SOURCE_CAMCORDER_PROFILE
+    } else {
+        Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES
+    }
+
+internal fun shouldAllowCodecVideoFallback(
+    hasBaseCamcorderTemplate: Boolean,
+    hasHardwareEncoder: Boolean,
+): Boolean = hasBaseCamcorderTemplate && hasHardwareEncoder

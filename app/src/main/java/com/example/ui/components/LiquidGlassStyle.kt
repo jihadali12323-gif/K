@@ -1,18 +1,21 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -27,6 +30,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
@@ -44,33 +48,37 @@ data class GlassBackdropState(
 
 val LocalGlassBackdrop = compositionLocalOf { GlassBackdropState() }
 
-// Premium Cinematic Glass-Morphism Design Tokens:
-// Semi-transparent obsidian base + frosted directional gradient + delicate architectural hairline borders.
+private class GlassBoundsRef {
+    var rect: Rect? = null
+}
+
+// Premium Cinematic Liquid Glass Design Tokens:
+// Frosted refractive glass base + directional sheen + crisp specular hairline borders.
 val LiquidGlassSpecularBorder: Brush =
     Brush.linearGradient(
-        0.0f to Color(0x66FFFFFF),
-        0.28f to Color(0x28FFFFFF),
-        0.62f to Color(0x14FFFFFF),
-        1.0f to Color(0x42FFFFFF),
+        0.0f to Color(0x78FFFFFF),
+        0.28f to Color(0x32FFFFFF),
+        0.62f to Color(0x18FFFFFF),
+        1.0f to Color(0x4EFFFFFF),
     )
 
 val LiquidGlassInnerChromaticRim: Brush =
     Brush.linearGradient(
-        0.0f to Color(0x32DCEEFF),
-        0.38f to Color(0x12FFFFFF),
-        0.72f to Color(0x1C000000),
-        1.0f to Color(0x26FFF2D8),
+        0.0f to Color(0x3CDCEEFF),
+        0.38f to Color(0x18FFFFFF),
+        0.72f to Color(0x18000000),
+        1.0f to Color(0x2EFFF2D8),
     )
 
 val LiquidGlassSurfaceFill: Brush =
     Brush.linearGradient(
-        0.0f to Color(0x26FFFFFF),
-        0.34f to Color(0x0DFFFFFF),
-        0.68f to Color(0x06FFFFFF),
-        1.0f to Color(0x1C04060A),
+        0.0f to Color(0x2EFFFFFF),
+        0.34f to Color(0x12FFFFFF),
+        0.68f to Color(0x08FFFFFF),
+        1.0f to Color(0x2004060A),
     )
 
-val LiquidGlassBackdropTint: Color = Color(0x66090C12)
+val LiquidGlassBackdropTint: Color = Color(0x52090C12)
 
 val LiquidTextShadow: Shadow =
     Shadow(
@@ -80,9 +88,9 @@ val LiquidTextShadow: Shadow =
     )
 
 /**
- * Reusable Cinematic Glass-Morphism container using Jetpack Compose's native [Modifier.blur]
- * on the sampled live camera backdrop layer beneath a semi-transparent obsidian tint and subtle borders,
- * keeping all foreground controls and typography razor-sharp.
+ * Reusable Cinematic Glass-Morphism container backed by sampled live camera backdrop
+ * when active and crisp translucent smoked-glass fallback otherwise, without causing
+ * layout-triggered recompositions on 60-120Hz animations.
  */
 @Composable
 fun CinematicGlassPanel(
@@ -96,23 +104,20 @@ fun CinematicGlassPanel(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val backdrop = LocalGlassBackdrop.current
-    var rootBounds by remember { mutableStateOf<Rect?>(null) }
+    val boundsRef = remember { GlassBoundsRef() }
 
     Box(
         modifier =
             modifier
                 .onGloballyPositioned { coords ->
-                    rootBounds = coords.boundsInRoot()
+                    boundsRef.rect = coords.boundsInRoot()
                 }
                 .clip(shape)
                 .border(width = borderWidth, brush = borderBrush, shape = shape)
     ) {
-        // 1. Pre-blurred live camera backdrop layer (obsidian fallback when sampling is paused)
-        Canvas(
-            modifier = Modifier.matchParentSize()
-        ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
             val bmp = backdrop.blurredBitmap
-            val bounds = rootBounds
+            val bounds = boundsRef.rect
             if (bmp != null &&
                 bounds != null &&
                 backdrop.rootWidthPx > 1f &&
@@ -151,11 +156,10 @@ fun CinematicGlassPanel(
                     alpha = 0.94f,
                 )
             } else {
-                drawRect(color = Color(0x960D1119))
+                drawRect(color = Color(0x740C1018))
             }
         }
 
-        // 2. Semi-transparent obsidian tint + frosted gradient + subtle inner bevel & top sheen
         Box(
             modifier =
                 Modifier.matchParentSize()
@@ -189,15 +193,12 @@ fun CinematicGlassPanel(
                     }
         )
 
-        // 3. Sharp foreground UI controls
         content()
     }
 }
 
 /**
- * Compact modifier for inline glass-morphism pills, toggles, and HUD capsules.
- * Samples and refracts the live blurred camera backdrop behind the element's root coordinates,
- * layered with semi-transparent obsidian haze, subtle inner rim, and hairline gradient border.
+ * Zero-recomposition Liquid Glass surface modifier for pills, toggles, HUD capsules, and controls.
  */
 fun Modifier.liquidGlassSurface(
     shape: Shape,
@@ -206,15 +207,15 @@ fun Modifier.liquidGlassSurface(
     tintColor: Color = LiquidGlassBackdropTint,
 ): Modifier = composed {
     val backdrop = LocalGlassBackdrop.current
-    var rootBounds by remember { mutableStateOf<Rect?>(null) }
+    val boundsRef = remember { GlassBoundsRef() }
 
     this.onGloballyPositioned { coords ->
-            rootBounds = coords.boundsInRoot()
+            boundsRef.rect = coords.boundsInRoot()
         }
         .clip(shape)
         .drawWithContent {
             val bmp = backdrop.blurredBitmap
-            val bounds = rootBounds
+            val bounds = boundsRef.rect
             if (bmp != null &&
                 bounds != null &&
                 backdrop.rootWidthPx > 1f &&
@@ -253,10 +254,9 @@ fun Modifier.liquidGlassSurface(
                     alpha = 0.94f,
                 )
             } else {
-                drawRect(color = Color(0x960D1119))
+                drawRect(color = Color(0x640D121B))
             }
 
-            // Semi-transparent obsidian haze + soft frosted sheen
             drawRect(color = tintColor)
             drawRect(brush = LiquidGlassSurfaceFill)
 
@@ -265,7 +265,6 @@ fun Modifier.liquidGlassSurface(
             val inset = borderWidth.toPx() * 1.4f
             val r = cornerRadius.toPx().coerceAtMost(size.minDimension / 2f)
 
-            // Subtle inner chromatic bevel
             drawRoundRect(
                 brush = LiquidGlassInnerChromaticRim,
                 topLeft = Offset(inset, inset),
@@ -278,11 +277,10 @@ fun Modifier.liquidGlassSurface(
                 style = Stroke(width = 0.8.dp.toPx()),
             )
 
-            // Top-edge cinematic sheen
             drawRoundRect(
                 brush =
                     Brush.verticalGradient(
-                        0.0f to Color(0x26FFFFFF),
+                        0.0f to Color(0x28FFFFFF),
                         0.24f to Color.Transparent,
                         0.84f to Color.Transparent,
                         1.0f to Color(0x16000000),
@@ -291,4 +289,34 @@ fun Modifier.liquidGlassSurface(
             )
         }
         .border(width = borderWidth, brush = LiquidGlassSpecularBorder, shape = shape)
+}
+
+/**
+ * Hardware-accelerated 60-120 FPS spring press feedback combining standard ripple with subtle scale.
+ */
+fun Modifier.liquidPressClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.93f,
+    onClickLabel: String? = null,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by
+        animateFloatAsState(
+            targetValue = if (isPressed && enabled) pressedScale else 1f,
+            animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
+            label = "liquidPressScale",
+        )
+    this.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = androidx.compose.foundation.LocalIndication.current,
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            onClick = onClick,
+        )
 }

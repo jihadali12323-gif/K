@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,7 +66,6 @@ fun TopControlBar(
     uiState: CameraUiState,
     onFlashClick: () -> Unit,
     onToggleHdr: () -> Unit,
-    onToggleLevel: () -> Unit,
     onFormatBadgeClick: () -> Unit,
     onStabilizationClick: () -> Unit,
     onColorStylesToggle: () -> Unit,
@@ -166,7 +164,7 @@ fun TopControlBar(
                                 Modifier.minimumInteractiveComponentSize()
                                     .size(34.dp)
                                     .liquidGlassSurface(shape = CircleShape, cornerRadius = 17.dp)
-                                    .clickable(onClick = onOpenSettings)
+                                    .liquidPressClickable(onClick = onOpenSettings)
                                     .testTag("open_settings_button"),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -178,38 +176,17 @@ fun TopControlBar(
                             )
                         }
 
-                        val levelColor by
-                            animateColorAsState(
-                                targetValue =
-                                    if (uiState.showLevel) accent else CameraTextSecondary,
-                                label = "levelToggleColor",
-                            )
-                        Box(
-                            modifier =
-                                Modifier.minimumInteractiveComponentSize()
-                                    .size(34.dp)
-                                    .liquidGlassSurface(shape = CircleShape, cornerRadius = 17.dp)
-                                    .clickable(onClick = onToggleLevel)
-                                    .testTag("level_toggle_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Vibration,
-                                contentDescription = stringResource(R.string.cd_level_toggle),
-                                tint = levelColor,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-
                         FormatResolutionPill(
                             uiState = uiState,
                             onClick = onFormatBadgeClick,
                         )
 
-                        HdrPillButton(
-                            enabled = uiState.hdrEnabled,
-                            onClick = onToggleHdr,
-                        )
+                        if (!uiState.mode.isVideoMode) {
+                            HdrPillButton(
+                                enabled = uiState.hdrEnabled,
+                                onClick = onToggleHdr,
+                            )
+                        }
 
                         if (uiState.mode.isVideoMode) {
                             StabilizationPillButton(
@@ -233,7 +210,7 @@ fun TopControlBar(
                                                 accent.copy(alpha = 0.22f)
                                             else LiquidGlassBackdropTint,
                                     )
-                                    .clickable(onClick = onColorStylesToggle)
+                                    .liquidPressClickable(onClick = onColorStylesToggle)
                                     .testTag("color_styles_toggle_button"),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -272,7 +249,7 @@ fun TopControlBar(
                                 Modifier.minimumInteractiveComponentSize()
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .clickable(onClick = onProDrawerToggle)
+                                    .liquidPressClickable(onClick = onProDrawerToggle)
                                     .semantics { contentDescription = settingsCd }
                                     .testTag("pro_drawer_toggle"),
                             contentAlignment = Alignment.Center,
@@ -319,7 +296,7 @@ private fun HdrPillButton(
                         Modifier
                     }
                 )
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .padding(horizontal = 8.dp)
                 .semantics { contentDescription = hdrCd }
                 .testTag("hdr_toggle_button"),
@@ -371,7 +348,7 @@ private fun StabilizationPillButton(
                         Modifier
                     }
                 )
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .padding(horizontal = if (label != null) 9.dp else 8.dp)
                 .testTag("stabilization_toggle_button"),
         verticalAlignment = Alignment.CenterVertically,
@@ -425,7 +402,7 @@ private fun FlashIconButton(
             Modifier.minimumInteractiveComponentSize()
                 .size(36.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .testTag("flash_toggle_button"),
         contentAlignment = Alignment.Center,
     ) {
@@ -450,7 +427,7 @@ private fun FormatResolutionPill(
             Modifier.minimumInteractiveComponentSize()
                 .height(36.dp)
                 .liquidGlassSurface(shape = RoundedCornerShape(18.dp), cornerRadius = 18.dp)
-                .clickable(onClick = onClick)
+                .liquidPressClickable(onClick = onClick)
                 .padding(horizontal = 9.dp, vertical = 3.dp)
                 .semantics { contentDescription = formatCd }
                 .testTag("format_badge_button"),
@@ -458,12 +435,7 @@ private fun FormatResolutionPill(
     ) {
         if (uiState.mode.isVideoMode) {
             val res = uiState.videoResolution
-            val fps =
-                if (uiState.mode == CameraMode.SLO_MO) {
-                    if (res.targetFps >= 120) res.fpsLabel else "${uiState.capabilities.maxSupportedFps}"
-                } else {
-                    res.fpsLabel
-                }
+            val fps = res.fpsLabel
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(1.dp),

@@ -6,14 +6,13 @@ import androidx.annotation.StringRes
 import com.example.R
 
 enum class CameraMode(@StringRes val labelRes: Int) {
-    SLO_MO(R.string.mode_slomo),
+    CINEMATIC(R.string.mode_cinematic),
     VIDEO(R.string.mode_video),
     PHOTO(R.string.mode_photo),
-    PORTRAIT(R.string.mode_portrait),
-    SQUARE(R.string.mode_square);
+    PRO(R.string.mode_pro);
 
     val isVideoMode: Boolean
-        get() = this == VIDEO || this == SLO_MO
+        get() = this == VIDEO || this == CINEMATIC
 }
 
 enum class FlashMode(@StringRes val labelRes: Int) {
@@ -536,9 +535,8 @@ data class CameraUiState(
     val effectiveAspectRatio: AspectRatioOption
         get() =
             when (mode) {
-                CameraMode.SQUARE -> AspectRatioOption.SQUARE
-                CameraMode.VIDEO, CameraMode.SLO_MO -> AspectRatioOption.SIXTEEN_NINE
-                CameraMode.PORTRAIT, CameraMode.PHOTO -> aspectRatio
+                CameraMode.VIDEO, CameraMode.CINEMATIC -> AspectRatioOption.SIXTEEN_NINE
+                CameraMode.PHOTO, CameraMode.PRO -> aspectRatio
             }
 
     val exposureEv: Float
