@@ -22,11 +22,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
@@ -72,6 +74,7 @@ private enum class ColorStudioTab(val labelRes: Int) {
     COLORS(R.string.tab_color_tints),
     LOOKS(R.string.tab_color_looks),
     TUNE(R.string.tab_color_tune),
+    RGB(R.string.tab_color_rgb),
 }
 
 @Composable
@@ -80,19 +83,15 @@ fun ColorStylesSheet(
     onSelectFilter: (PhotoFilter) -> Unit,
     onSelectColorTint: (ColorTintMode) -> Unit,
     onToggleFilterEnabled: (Boolean) -> Unit,
-    onUpdateGrading: (
-        tone: Float,
-        warmth: Float,
-        saturation: Float,
-        intensity: Float,
-        tintIntensity: Float,
-    ) -> Unit,
+    onUpdateConfig: (ColorGradingConfig) -> Unit,
     onReset: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
     var activeTab by remember { mutableStateOf(ColorStudioTab.COLORS) }
+    val latestOnToggleEnabled by rememberUpdatedState(onToggleFilterEnabled)
+    val latestEnabled by rememberUpdatedState(uiState.isFilterEnabled)
 
     AnimatedVisibility(
         visible = uiState.drawerSection == DrawerSection.COLOR_STYLES && !uiState.isRecording,
@@ -118,19 +117,20 @@ fun ColorStylesSheet(
         val enabled = uiState.isFilterEnabled
 
         CinematicGlassPanel(
-            shape = RoundedCornerShape(26.dp),
-            cornerRadius = 26.dp,
+            shape = RoundedCornerShape(24.dp),
+            cornerRadius = 24.dp,
             blurRadius = 20.dp,
             modifier =
                 Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     .fillMaxWidth()
+                    .heightIn(max = 318.dp)
                     .testTag("color_styles_sheet"),
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Header row: Title + Active Status + ON/OFF + Reset + Done
+                // Header row: Title + Hold-to-Compare Badge + ON/OFF + Reset + Done
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -164,8 +164,20 @@ fun ColorStylesSheet(
                                         if (enabled) accent.copy(alpha = 0.16f)
                                         else Color(0x22FFFFFF)
                                     )
-                                    .clickable {
-                                        onToggleFilterEnabled(!enabled)
+                                    .pointerInput(Unit) {
+                                        detectTapGestures(
+                                            onPress = {
+                                                val wasEnabled = latestEnabled
+                                                if (wasEnabled) {
+                                                    latestOnToggleEnabled(false)
+                                                    tryAwaitRelease()
+                                                    latestOnToggleEnabled(true)
+                                                }
+                                            },
+                                            onTap = {
+                                                latestOnToggleEnabled(!latestEnabled)
+                                            },
+                                        )
                                     }
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                                     .testTag("filter_bypass_toggle"),
@@ -228,7 +240,7 @@ fun ColorStylesSheet(
                     }
                 }
 
-                // Mode Tabs: Colors (Multi-Color Tints) | Looks (Cinematic Presets) | Tune (2D Pad)
+                // Mode Tabs: Colors | Looks | Tune | RGB
                 Row(
                     modifier =
                         Modifier.fillMaxWidth()
@@ -270,11 +282,10 @@ fun ColorStylesSheet(
                             modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            // Horizontal multi-color tint swatch picker (15 rich colors)
                             Row(
                                 modifier =
                                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ColorTintMode.entries.forEach { tintMode ->
@@ -282,47 +293,41 @@ fun ColorStylesSheet(
                                         tintMode = tintMode,
                                         selected = enabled && grading.tintMode == tintMode,
                                         accent = accent,
-                                        onClick = {
-                                            onSelectColorTint(tintMode)
-                                        },
+                                        onClick = { onSelectColorTint(tintMode) },
                                     )
                                 }
                             }
 
-                            // Color Mix strength slider
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_tint_strength)} ${(grading.tintIntensity * 100).roundToInt()}%",
+                                value = grading.tintIntensity,
+                                valueRange = 0.05f..1f,
+                                accent = accent,
+                                testTag = "color_tint_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(tintIntensity = v))
+                                },
+                            )
+
+                            // Quick Color Mix strength presets
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text =
-                                        "${stringResource(R.string.label_tint_strength)} ${(grading.tintIntensity * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CameraTextPrimary,
-                                    fontSize = 11.sp,
-                                )
-                                Slider(
-                                    value = grading.tintIntensity,
-                                    onValueChange = { v ->
-                                        onUpdateGrading(
-                                            grading.tone,
-                                            grading.warmth,
-                                            grading.saturation,
-                                            grading.intensity,
-                                            v,
-                                        )
-                                    },
-                                    valueRange = 0.05f..1f,
-                                    colors =
-                                        SliderDefaults.colors(
-                                            thumbColor = accent,
-                                            activeTrackColor = accent,
-                                            inactiveTrackColor = CameraGlassBorder,
-                                        ),
-                                    modifier =
-                                        Modifier.weight(1f).height(28.dp).testTag("color_tint_slider"),
-                                )
+                                listOf(0.25f, 0.50f, 0.75f, 1.0f).forEach { step ->
+                                    val pct = (step * 100).roundToInt()
+                                    val isNear = kotlin.math.abs(grading.tintIntensity - step) < 0.05f
+                                    QuickChipButton(
+                                        label = "$pct%",
+                                        selected = isNear,
+                                        accent = accent,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            onUpdateConfig(grading.copy(tintIntensity = step))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -335,7 +340,7 @@ fun ColorStylesSheet(
                             Row(
                                 modifier =
                                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 PhotoFilter.entries.forEach { filter ->
@@ -343,125 +348,286 @@ fun ColorStylesSheet(
                                         filter = filter,
                                         selected = enabled && uiState.activeFilter == filter,
                                         accent = accent,
-                                        onClick = {
-                                            onSelectFilter(filter)
+                                        onClick = { onSelectFilter(filter) },
+                                    )
+                                }
+                            }
+
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_intensity)} ${(grading.intensity * 100).roundToInt()}%",
+                                value = grading.intensity,
+                                valueRange = 0f..1f,
+                                accent = accent,
+                                testTag = "color_intensity_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(intensity = v))
+                                },
+                            )
+                        }
+                    }
+
+                    ColorStudioTab.TUNE -> {
+                        Column(
+                            modifier =
+                                Modifier.fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .alpha(if (enabled) 1f else 0.45f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ToneWarmthPad(
+                                    grading = grading,
+                                    accent = accent,
+                                    onUpdatePad = { newWarmth, newTone ->
+                                        onUpdateConfig(
+                                            grading.copy(warmth = newWarmth, tone = newTone)
+                                        )
+                                    },
+                                    modifier = Modifier.size(112.dp),
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text =
+                                                "${stringResource(R.string.label_warmth)} ${(grading.warmth * 100).roundToInt()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CameraTextSecondary,
+                                            fontSize = 10.sp,
+                                        )
+                                        Text(
+                                            text =
+                                                "${stringResource(R.string.label_tone)} ${(grading.tone * 100).roundToInt()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CameraTextSecondary,
+                                            fontSize = 10.sp,
+                                        )
+                                    }
+
+                                    CompactGradingSliderRow(
+                                        label =
+                                            "${stringResource(R.string.label_saturation)} ${(grading.saturation * 100).roundToInt()}",
+                                        value = grading.saturation,
+                                        valueRange = -1f..1f,
+                                        accent = accent,
+                                        testTag = "color_saturation_slider",
+                                        onValueChange = { v ->
+                                            onUpdateConfig(grading.copy(saturation = v))
+                                        },
+                                    )
+
+                                    CompactGradingSliderRow(
+                                        label =
+                                            "${stringResource(R.string.label_brightness)} ${(grading.brightness * 100).roundToInt()}",
+                                        value = grading.brightness,
+                                        valueRange = -1f..1f,
+                                        accent = accent,
+                                        testTag = "color_brightness_slider",
+                                        onValueChange = { v ->
+                                            onUpdateConfig(grading.copy(brightness = v))
                                         },
                                     )
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text =
-                                        "${stringResource(R.string.label_intensity)} ${(grading.intensity * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CameraTextPrimary,
-                                    fontSize = 11.sp,
-                                )
-                                Slider(
-                                    value = grading.intensity,
-                                    onValueChange = { v ->
-                                        onUpdateGrading(
-                                            grading.tone,
-                                            grading.warmth,
-                                            grading.saturation,
-                                            v,
-                                            grading.tintIntensity,
-                                        )
-                                    },
-                                    valueRange = 0f..1f,
-                                    colors =
-                                        SliderDefaults.colors(
-                                            thumbColor = accent,
-                                            activeTrackColor = accent,
-                                            inactiveTrackColor = CameraGlassBorder,
-                                        ),
-                                    modifier =
-                                        Modifier.weight(1f)
-                                            .height(28.dp)
-                                            .testTag("color_intensity_slider"),
-                                )
-                            }
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_contrast)} ${(grading.contrast * 100).roundToInt()}",
+                                value = grading.contrast,
+                                valueRange = -1f..1f,
+                                accent = accent,
+                                testTag = "color_contrast_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(contrast = v))
+                                },
+                            )
+
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_tint_balance)} ${(grading.tintBalance * 100).roundToInt()}",
+                                value = grading.tintBalance,
+                                valueRange = -1f..1f,
+                                accent = accent,
+                                trackTint = Color(0xFFE040FB),
+                                testTag = "color_tint_balance_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(tintBalance = v))
+                                },
+                            )
+
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_fade)} ${(grading.fade * 100).roundToInt()}%",
+                                value = grading.fade,
+                                valueRange = 0f..1f,
+                                accent = accent,
+                                testTag = "color_fade_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(fade = v))
+                                },
+                            )
                         }
                     }
 
-                    ColorStudioTab.TUNE -> {
-                        Row(
+                    ColorStudioTab.RGB -> {
+                        Column(
                             modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            ToneWarmthPad(
-                                grading = grading,
-                                accent = accent,
-                                onUpdatePad = { newWarmth, newTone ->
-                                    onUpdateGrading(
-                                        newTone,
-                                        newWarmth,
-                                        grading.saturation,
-                                        grading.intensity,
-                                        grading.tintIntensity,
-                                    )
-                                },
-                                modifier = Modifier.size(124.dp),
+                            // Live RGB Spectrum Balance Bar
+                            val rPreview = (0.5f + grading.redBalance * 0.45f).coerceIn(0.05f, 1f)
+                            val gPreview = (0.5f + grading.greenBalance * 0.45f).coerceIn(0.05f, 1f)
+                            val bPreview = (0.5f + grading.blueBalance * 0.45f).coerceIn(0.05f, 1f)
+                            Box(
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(
+                                                    Color(rPreview, 0.18f, 0.20f),
+                                                    Color(0.20f, gPreview, 0.25f),
+                                                    Color(0.18f, 0.25f, bPreview),
+                                                )
+                                            )
+                                        )
+                                        .border(
+                                            0.6.dp,
+                                            Color.White.copy(alpha = 0.25f),
+                                            RoundedCornerShape(4.dp),
+                                        )
                             )
 
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text =
-                                            "${stringResource(R.string.label_warmth)} ${(grading.warmth * 100).roundToInt()}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CameraTextSecondary,
-                                        fontSize = 10.sp,
-                                    )
-                                    Text(
-                                        text =
-                                            "${stringResource(R.string.label_tone)} ${(grading.tone * 100).roundToInt()}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CameraTextSecondary,
-                                        fontSize = 10.sp,
-                                    )
-                                }
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_channel_red)} ${(grading.redBalance * 100).roundToInt()}",
+                                value = grading.redBalance,
+                                valueRange = -1f..1f,
+                                accent = accent,
+                                trackTint = Color(0xFFFF5252),
+                                testTag = "color_red_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(redBalance = v))
+                                },
+                            )
 
-                                Text(
-                                    text =
-                                        "${stringResource(R.string.label_saturation)} ${(grading.saturation * 100).roundToInt()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CameraTextPrimary,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 11.sp,
-                                )
-                                Slider(
-                                    value = grading.saturation,
-                                    onValueChange = { v ->
-                                        onUpdateGrading(
-                                            grading.tone,
-                                            grading.warmth,
-                                            v,
-                                            grading.intensity,
-                                            grading.tintIntensity,
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_channel_green)} ${(grading.greenBalance * 100).roundToInt()}",
+                                value = grading.greenBalance,
+                                valueRange = -1f..1f,
+                                accent = accent,
+                                trackTint = Color(0xFF4ADE80),
+                                testTag = "color_green_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(greenBalance = v))
+                                },
+                            )
+
+                            CompactGradingSliderRow(
+                                label =
+                                    "${stringResource(R.string.label_channel_blue)} ${(grading.blueBalance * 100).roundToInt()}",
+                                value = grading.blueBalance,
+                                valueRange = -1f..1f,
+                                accent = accent,
+                                trackTint = Color(0xFF38BDF8),
+                                testTag = "color_blue_slider",
+                                onValueChange = { v ->
+                                    onUpdateConfig(grading.copy(blueBalance = v))
+                                },
+                            )
+
+                            // One-tap Color Mood Presets
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                QuickChipButton(
+                                    label = "Warm",
+                                    selected = false,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateConfig(
+                                            grading.copy(
+                                                redBalance = 0.36f,
+                                                greenBalance = 0.08f,
+                                                blueBalance = -0.32f,
+                                            )
                                         )
                                     },
-                                    valueRange = -1f..1f,
-                                    colors =
-                                        SliderDefaults.colors(
-                                            thumbColor = accent,
-                                            activeTrackColor = accent,
-                                            inactiveTrackColor = CameraGlassBorder,
-                                        ),
-                                    modifier =
-                                        Modifier.height(28.dp).testTag("color_saturation_slider"),
+                                )
+                                QuickChipButton(
+                                    label = "Cool",
+                                    selected = false,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateConfig(
+                                            grading.copy(
+                                                redBalance = -0.26f,
+                                                greenBalance = 0.06f,
+                                                blueBalance = 0.38f,
+                                            )
+                                        )
+                                    },
+                                )
+                                QuickChipButton(
+                                    label = "Teal",
+                                    selected = false,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateConfig(
+                                            grading.copy(
+                                                redBalance = -0.34f,
+                                                greenBalance = 0.24f,
+                                                blueBalance = 0.32f,
+                                            )
+                                        )
+                                    },
+                                )
+                                QuickChipButton(
+                                    label = "Neon",
+                                    selected = false,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateConfig(
+                                            grading.copy(
+                                                redBalance = 0.32f,
+                                                greenBalance = -0.22f,
+                                                blueBalance = 0.38f,
+                                            )
+                                        )
+                                    },
+                                )
+                                QuickChipButton(
+                                    label = "Clear",
+                                    selected = false,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onUpdateConfig(
+                                            grading.copy(
+                                                redBalance = 0f,
+                                                greenBalance = 0f,
+                                                blueBalance = 0f,
+                                            )
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -469,6 +635,77 @@ fun ColorStylesSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactGradingSliderRow(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    testTag: String,
+    onValueChange: (Float) -> Unit,
+    trackTint: Color? = null,
+) {
+    val activeColor = trackTint ?: accent
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = CameraTextPrimary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(0.38f),
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors =
+                SliderDefaults.colors(
+                    thumbColor = activeColor,
+                    activeTrackColor = activeColor,
+                    inactiveTrackColor = CameraGlassBorder,
+                ),
+            modifier = Modifier.weight(0.62f).height(24.dp).testTag(testTag),
+        )
+    }
+}
+
+@Composable
+private fun QuickChipButton(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (selected) accent.copy(alpha = 0.24f) else Color(0x22FFFFFF))
+                .border(
+                    width = 0.8.dp,
+                    color = if (selected) accent.copy(alpha = 0.72f) else Color(0x33FFFFFF),
+                    shape = RoundedCornerShape(10.dp),
+                )
+                .clickable(onClick = onClick)
+                .padding(vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            color = if (selected) accent else CameraTextPrimary,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
@@ -487,12 +724,12 @@ private fun ColorTintChip(
             Modifier.minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 4.dp, vertical = 3.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
                 .testTag("tint_chip_${tintMode.name.lowercase()}"),
     ) {
         Box(
             modifier =
-                Modifier.size(38.dp)
+                Modifier.size(36.dp)
                     .clip(CircleShape)
                     .background(
                         if (tintMode == ColorTintMode.NONE) {
@@ -515,7 +752,7 @@ private fun ColorTintChip(
             if (selected) {
                 Box(
                     modifier =
-                        Modifier.size(11.dp)
+                        Modifier.size(10.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.9f))
                 )
@@ -542,8 +779,8 @@ private fun ToneWarmthPad(
     Box(
         modifier =
             modifier
-                .clip(RoundedCornerShape(18.dp))
-                .border(1.2.dp, LiquidGlassSpecularBorder, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.2.dp, LiquidGlassSpecularBorder, RoundedCornerShape(16.dp))
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val w = ((offset.x / size.width) * 2f - 1f).coerceIn(-1f, 1f)
@@ -589,19 +826,19 @@ private fun ToneWarmthPad(
             val py = ((1f - grading.tone) / 2f).coerceIn(0.06f, 0.94f) * size.height
             drawCircle(
                 color = Color.Black.copy(alpha = 0.45f),
-                radius = 11.dp.toPx(),
+                radius = 10.dp.toPx(),
                 center = Offset(px, py),
             )
             drawCircle(
                 color = accent,
-                radius = 8.dp.toPx(),
+                radius = 7.5.dp.toPx(),
                 center = Offset(px, py),
             )
             drawCircle(
                 color = Color.White,
-                radius = 9.dp.toPx(),
+                radius = 8.5.dp.toPx(),
                 center = Offset(px, py),
-                style = Stroke(width = 1.8.dp.toPx()),
+                style = Stroke(width = 1.6.dp.toPx()),
             )
         }
     }
@@ -621,12 +858,12 @@ private fun ColorStyleChip(
             Modifier.minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 4.dp, vertical = 3.dp)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
                 .testTag("style_chip_${filter.name.lowercase()}"),
     ) {
         Box(
             modifier =
-                Modifier.size(38.dp)
+                Modifier.size(36.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
@@ -643,7 +880,7 @@ private fun ColorStyleChip(
             if (selected) {
                 Box(
                     modifier =
-                        Modifier.size(11.dp)
+                        Modifier.size(10.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.85f))
                 )
@@ -658,4 +895,3 @@ private fun ColorStyleChip(
         )
     }
 }
-

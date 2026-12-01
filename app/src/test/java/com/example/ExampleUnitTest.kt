@@ -3,17 +3,23 @@ package com.example
 import androidx.camera.video.Recorder
 import com.example.camera.hasExplicitFrameDurationCapForFps
 import com.example.camera.hasPositiveFrameDurationForFps
+import com.example.camera.mapUiZoomToHardwareZoom
 import com.example.camera.pickBestFpsPair
 import com.example.camera.resolveVideoCapabilitiesSource
 import com.example.camera.shouldAllowCodecVideoFallback
+import com.example.media.BoundedRingBuffer
 import com.example.media.ColorGradingUtils
+import com.example.model.AppSettings
 import com.example.model.AspectRatioOption
 import com.example.model.CameraCapabilities
 import com.example.model.CameraMode
+import com.example.model.CameraUiState
 import com.example.model.ColorGradingConfig
 import com.example.model.ColorTintMode
 import com.example.model.PhotoFilter
 import com.example.model.VideoResolutionOption
+import com.example.model.VideoStabilizationMode
+import com.example.ui.components.computeAspectFrameBounds
 import com.example.ui.components.generateZoomWheelTicks
 import com.example.ui.formatShutterLabel
 import kotlin.math.ln
@@ -114,7 +120,43 @@ class ExampleUnitTest {
         val ocean = ColorGradingUtils.buildColorTintMatrixValues(ColorTintMode.OCEAN, 0.65f)
         assertNotNull(ocean)
         assertTrue(ocean!![14] > ocean[4])
-        assertEquals(15, ColorTintMode.entries.size)
+        assertEquals(20, ColorTintMode.entries.size)
+    }
+
+    @Test
+    fun expandedColorGradingSupportsBrightnessContrastTintFadeAndRgb() {
+        val neutralState = CameraUiState()
+        assertFalse(neutralState.hasCustomColorStyle)
+
+        val rgbState =
+            CameraUiState(
+                colorGrading =
+                    ColorGradingConfig(
+                        brightness = 0.3f,
+                        contrast = 0.2f,
+                        tintBalance = -0.25f,
+                        fade = 0.4f,
+                        redBalance = 0.35f,
+                        blueBalance = -0.2f,
+                    )
+            )
+        assertTrue(rgbState.hasCustomColorStyle)
+        assertFalse(rgbState.colorGrading.isNeutral)
+    }
+
+    @Test
+    fun aspectFrameBoundsProducesDistinctPortraitFramingForAllOptions() {
+        val w = 1080f
+        val h = 2400f
+        val square = computeAspectFrameBounds(w, h, AspectRatioOption.SQUARE)
+        val fourThree = computeAspectFrameBounds(w, h, AspectRatioOption.FOUR_THREE)
+        val sixteenNine = computeAspectFrameBounds(w, h, AspectRatioOption.SIXTEEN_NINE)
+
+        assertEquals(1080f, square.width, 0.5f)
+        assertEquals(1080f, square.height, 0.5f)
+        assertEquals(1440f, fourThree.height, 0.5f)
+        assertEquals(1920f, sixteenNine.height, 0.5f)
+        assertTrue(square.height < fourThree.height && fourThree.height < sixteenNine.height)
     }
 
     @Test
@@ -130,14 +172,87 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun zoomWheelTicksAreWideNear1xAndCompressedToward10x() {
-        val ticks = generateZoomWheelTicks(minZoom = 1f, maxZoom = 10f)
+    fun zoomWheelTicksStartAtHalfXAndCoverTenX() {
+        val ticks = generateZoomWheelTicks(minZoom = 0.5f, maxZoom = 10f)
         val majorRatios = ticks.filter { it.isMajor }.map { it.ratio }
-        assertEquals(listOf(1f, 2f, 3f, 4f, 5f, 10f), majorRatios)
+        assertEquals(listOf(0.5f, 1f, 2f, 3f, 4f, 5f, 10f), majorRatios)
 
+        val deltaHalfToOne = ln(1.0) - ln(0.5)
         val delta1xTo1_1x = ln(1.1) - ln(1.0)
         val delta9_8xTo10x = ln(10.0) - ln(9.8)
+        assertTrue(deltaHalfToOne > delta1xTo1_1x * 3.0)
         assertTrue(delta1xTo1_1x > delta9_8xTo10x * 3.0)
+    }
+
+    @Test
+    fun ultraWideZoomStopsAndHardwareMappingCoverHalfToTenX() {
+        val uiState =
+            CameraUiState(
+                capabilities =
+                    CameraCapabilities(
+                        minZoomRatio = 0.5f,
+                        maxZoomRatio = 10f,
+                        hardwareMinZoomRatio = 0.5f,
+                        hardwareMaxZoomRatio = 10f,
+                    )
+            )
+        assertEquals(listOf(0.5f, 10f), uiState.zoomStops)
+
+        assertEquals(
+            0.5f,
+            mapUiZoomToHardwareZoom(
+                uiZoom = 0.5f,
+                hwMin = 0.5f,
+                hwMax = 10f,
+                isSeparateUltraWideLens = false,
+                hasTrueUltraWideCapability = true,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1.0f,
+            mapUiZoomToHardwareZoom(
+                uiZoom = 0.5f,
+                hwMin = 1.0f,
+                hwMax = 4f,
+                isSeparateUltraWideLens = true,
+                hasTrueUltraWideCapability = true,
+            ),
+            0.001f,
+        )
+        val singleLensHalf =
+            mapUiZoomToHardwareZoom(
+                uiZoom = 0.5f,
+                hwMin = 1.0f,
+                hwMax = 8f,
+                isSeparateUltraWideLens = false,
+                hasTrueUltraWideCapability = false,
+            )
+        val singleLensOne =
+            mapUiZoomToHardwareZoom(
+                uiZoom = 1.0f,
+                hwMin = 1.0f,
+                hwMax = 8f,
+                isSeparateUltraWideLens = false,
+                hasTrueUltraWideCapability = false,
+            )
+        assertTrue(singleLensHalf < singleLensOne)
+        assertEquals(1.0f, singleLensHalf, 0.001f)
+    }
+
+    @Test
+    fun livePhotoRingBufferEvictsOldestFramesCleanly() {
+        val evicted = mutableListOf<Int>()
+        val ring = BoundedRingBuffer<Int>(maxSize = 3) { evicted.add(it) }
+        ring.push(1)
+        ring.push(2)
+        ring.push(3)
+        ring.push(4)
+        assertEquals(listOf(2, 3, 4), ring.snapshot())
+        assertEquals(listOf(1), evicted)
+        ring.clear()
+        assertEquals(0, ring.size)
+        assertEquals(listOf(1, 2, 3, 4), evicted)
     }
 
     @Test
@@ -168,5 +283,31 @@ class ExampleUnitTest {
                 hasHardwareEncoder = true,
             )
         )
+    }
+
+    @Test
+    fun stabilizationModesIncludeOffOisEisAndGyro() {
+        assertEquals(
+            listOf(
+                VideoStabilizationMode.OFF,
+                VideoStabilizationMode.OIS,
+                VideoStabilizationMode.STEADY,
+                VideoStabilizationMode.GYRO,
+            ),
+            VideoStabilizationMode.entries,
+        )
+        assertEquals(VideoStabilizationMode.OIS, VideoStabilizationMode.OFF.next())
+        assertEquals(VideoStabilizationMode.STEADY, VideoStabilizationMode.OIS.next())
+        assertEquals(VideoStabilizationMode.GYRO, VideoStabilizationMode.STEADY.next())
+        assertEquals(VideoStabilizationMode.OFF, VideoStabilizationMode.GYRO.next())
+    }
+
+    @Test
+    fun appSettingsExposeBoundedLiquidGlassDefaults() {
+        val defaults = AppSettings()
+        assertTrue(defaults.glassBlurLevel in 0f..1f)
+        assertTrue(defaults.glassLiquidLevel in 0f..1f)
+        assertEquals(0.62f, defaults.glassBlurLevel, 0.001f)
+        assertEquals(0.68f, defaults.glassLiquidLevel, 0.001f)
     }
 }

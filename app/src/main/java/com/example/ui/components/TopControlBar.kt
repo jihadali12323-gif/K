@@ -66,10 +66,10 @@ fun TopControlBar(
     uiState: CameraUiState,
     onFlashClick: () -> Unit,
     onToggleHdr: () -> Unit,
+    onLivePhotoToggle: () -> Unit,
     onFormatBadgeClick: () -> Unit,
     onStabilizationClick: () -> Unit,
     onColorStylesToggle: () -> Unit,
-    onProDrawerToggle: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -87,7 +87,7 @@ fun TopControlBar(
                 )
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                .height(48.dp),
+                .height(54.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedContent(targetState = uiState.isRecording, label = "topRecordingState") {
@@ -152,117 +152,170 @@ fun TopControlBar(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    // Settings Screen button
+                    Box(
+                        modifier =
+                            Modifier.minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .liquidGlassSurface(shape = CircleShape, cornerRadius = 20.dp)
+                                .liquidPressClickable(onClick = onOpenSettings)
+                                .testTag("open_settings_button"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        // Settings Screen button
-                        Box(
-                            modifier =
-                                Modifier.minimumInteractiveComponentSize()
-                                    .size(34.dp)
-                                    .liquidGlassSurface(shape = CircleShape, cornerRadius = 17.dp)
-                                    .liquidPressClickable(onClick = onOpenSettings)
-                                    .testTag("open_settings_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = stringResource(R.string.cd_open_settings),
-                                tint = CameraTextPrimary,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-
-                        FormatResolutionPill(
-                            uiState = uiState,
-                            onClick = onFormatBadgeClick,
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.cd_open_settings),
+                            tint = CameraTextPrimary,
+                            modifier = Modifier.size(20.dp),
                         )
-
-                        if (!uiState.mode.isVideoMode) {
-                            HdrPillButton(
-                                enabled = uiState.hdrEnabled,
-                                onClick = onToggleHdr,
-                            )
-                        }
-
-                        if (uiState.mode.isVideoMode) {
-                            StabilizationPillButton(
-                                mode = uiState.stabilizationMode,
-                                onClick = onStabilizationClick,
-                            )
-                        }
-
-                        val colorActive =
-                            uiState.drawerSection == DrawerSection.COLOR_STYLES ||
-                                uiState.hasCustomColorStyle
-                        Box(
-                            modifier =
-                                Modifier.minimumInteractiveComponentSize()
-                                    .size(34.dp)
-                                    .liquidGlassSurface(
-                                        shape = CircleShape,
-                                        cornerRadius = 17.dp,
-                                        tintColor =
-                                            if (uiState.drawerSection == DrawerSection.COLOR_STYLES)
-                                                accent.copy(alpha = 0.22f)
-                                            else LiquidGlassBackdropTint,
-                                    )
-                                    .liquidPressClickable(onClick = onColorStylesToggle)
-                                    .testTag("color_styles_toggle_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = stringResource(R.string.cd_filter_toggle),
-                                tint = if (colorActive) accent else CameraTextPrimary,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
                     }
 
-                    // Top-Right Liquid Glass Capsule Pill: [ Flash | 6-Dot Pro Controls ]
-                    val proActive =
-                        uiState.drawerSection == DrawerSection.PRO_CONTROLS ||
-                            uiState.manualControls.hasAnyManualOverride ||
-                            uiState.rawCaptureEnabled ||
-                            uiState.timerDuration != TimerDuration.OFF ||
-                            uiState.exposureIndex != 0
-                    val settingsCd = stringResource(R.string.cd_settings_toggle)
+                    FormatResolutionPill(
+                        uiState = uiState,
+                        onClick = onFormatBadgeClick,
+                    )
 
-                    Row(
+                    if (uiState.mode == CameraMode.PHOTO) {
+                        LivePhotoToggleButton(
+                            enabled = uiState.isLivePhotoEnabled && !uiState.rawCaptureEnabled,
+                            onClick = onLivePhotoToggle,
+                        )
+                    }
+
+                    if (!uiState.mode.isVideoMode) {
+                        HdrPillButton(
+                            enabled = uiState.hdrEnabled,
+                            onClick = onToggleHdr,
+                        )
+                    }
+
+                    if (uiState.mode.isVideoMode) {
+                        StabilizationPillButton(
+                            mode = uiState.stabilizationMode,
+                            onClick = onStabilizationClick,
+                        )
+                    }
+
+                    val colorActive =
+                        uiState.drawerSection == DrawerSection.COLOR_STYLES ||
+                            uiState.hasCustomColorStyle
+                    Box(
                         modifier =
-                            Modifier.liquidGlassSurface(
-                                    shape = RoundedCornerShape(22.dp),
-                                    cornerRadius = 22.dp,
+                            Modifier.minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .liquidGlassSurface(
+                                    shape = CircleShape,
+                                    cornerRadius = 20.dp,
+                                    tintColor =
+                                        if (uiState.drawerSection == DrawerSection.COLOR_STYLES)
+                                            accent.copy(alpha = 0.22f)
+                                        else LiquidGlassBackdropTint,
                                 )
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                .liquidPressClickable(onClick = onColorStylesToggle)
+                                .testTag("color_styles_toggle_button"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        FlashIconButton(flashMode = uiState.flashMode, onClick = onFlashClick)
-
-                        Box(
-                            modifier =
-                                Modifier.minimumInteractiveComponentSize()
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .liquidPressClickable(onClick = onProDrawerToggle)
-                                    .semantics { contentDescription = settingsCd }
-                                    .testTag("pro_drawer_toggle"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            SixDotGridGlyph(
-                                color =
-                                    if (uiState.drawerSection == DrawerSection.PRO_CONTROLS) accent
-                                    else if (proActive) accent.copy(alpha = 0.88f)
-                                    else CameraTextPrimary
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = stringResource(R.string.cd_filter_toggle),
+                            tint = if (colorActive) accent else CameraTextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LivePhotoToggleButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = LocalAccentColor.current
+    val liveCd = stringResource(R.string.cd_live_photo_toggle)
+    val iconColor by
+        animateColorAsState(
+            targetValue = if (enabled) accent else CameraTextPrimary.copy(alpha = 0.85f),
+            label = "livePhotoColor",
+        )
+
+    Box(
+        modifier =
+            Modifier.minimumInteractiveComponentSize()
+                .size(40.dp)
+                .liquidGlassSurface(
+                    shape = CircleShape,
+                    cornerRadius = 20.dp,
+                    tintColor =
+                        if (enabled) accent.copy(alpha = 0.24f) else LiquidGlassBackdropTint,
+                )
+                .then(
+                    if (enabled) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = accent.copy(alpha = 0.72f),
+                            shape = CircleShape,
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .liquidPressClickable(onClick = onClick)
+                .semantics { contentDescription = liveCd }
+                .testTag("live_photo_toggle_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(21.dp)) {
+            val c = center
+            val outerR = size.minDimension * 0.44f
+            val midR = size.minDimension * 0.27f
+            val innerR = size.minDimension * 0.11f
+
+            // Outer dashed halo ring
+            val dashEffect =
+                androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                    floatArrayOf(2.4.dp.toPx(), 2.2.dp.toPx()),
+                    0f,
+                )
+            drawCircle(
+                color = iconColor,
+                radius = outerR,
+                center = c,
+                style =
+                    androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 1.35.dp.toPx(),
+                        pathEffect = dashEffect,
+                    ),
+            )
+            // Middle solid ring
+            drawCircle(
+                color = iconColor,
+                radius = midR,
+                center = c,
+                style =
+                    androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 1.3.dp.toPx(),
+                    ),
+            )
+            // Inner focal dot
+            drawCircle(
+                color = iconColor,
+                radius = innerR,
+                center = c,
+            )
+            // Diagonal slash when OFF
+            if (!enabled) {
+                drawLine(
+                    color = iconColor.copy(alpha = 0.88f),
+                    start = Offset(size.width * 0.14f, size.height * 0.86f),
+                    end = Offset(size.width * 0.86f, size.height * 0.14f),
+                    strokeWidth = 1.4.dp.toPx(),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
             }
         }
     }
@@ -278,10 +331,10 @@ private fun HdrPillButton(
     Box(
         modifier =
             Modifier.minimumInteractiveComponentSize()
-                .height(34.dp)
+                .height(40.dp)
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(17.dp),
-                    cornerRadius = 17.dp,
+                    shape = RoundedCornerShape(20.dp),
+                    cornerRadius = 20.dp,
                     tintColor =
                         if (enabled) accent.copy(alpha = 0.24f) else LiquidGlassBackdropTint,
                 )
@@ -290,14 +343,14 @@ private fun HdrPillButton(
                         Modifier.border(
                             width = 1.dp,
                             color = accent.copy(alpha = 0.72f),
-                            shape = RoundedCornerShape(17.dp),
+                            shape = RoundedCornerShape(20.dp),
                         )
                     } else {
                         Modifier
                     }
                 )
                 .liquidPressClickable(onClick = onClick)
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 11.dp)
                 .semantics { contentDescription = hdrCd }
                 .testTag("hdr_toggle_button"),
         contentAlignment = Alignment.Center,
@@ -305,7 +358,7 @@ private fun HdrPillButton(
         Text(
             text = stringResource(R.string.label_hdr),
             style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold,
             color = if (enabled) accent else CameraTextPrimary.copy(alpha = 0.78f),
         )
@@ -323,18 +376,19 @@ private fun StabilizationPillButton(
     val label =
         when (mode) {
             VideoStabilizationMode.OFF -> null
-            VideoStabilizationMode.STEADY -> "STD"
-            VideoStabilizationMode.HORIZON_LOCK -> "LOCK"
+            VideoStabilizationMode.OIS -> "OIS"
+            VideoStabilizationMode.STEADY -> "EIS"
+            VideoStabilizationMode.GYRO -> "GYRO"
         }
     Row(
         modifier =
             Modifier.minimumInteractiveComponentSize()
-                .height(36.dp)
+                .height(40.dp)
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(18.dp),
-                    cornerRadius = 18.dp,
+                    shape = RoundedCornerShape(20.dp),
+                    cornerRadius = 20.dp,
                     tintColor =
-                        if (mode == VideoStabilizationMode.HORIZON_LOCK) accent.copy(alpha = 0.22f)
+                        if (mode == VideoStabilizationMode.GYRO) accent.copy(alpha = 0.22f)
                         else LiquidGlassBackdropTint,
                 )
                 .then(
@@ -342,31 +396,31 @@ private fun StabilizationPillButton(
                         Modifier.border(
                             width = 1.dp,
                             color = accent.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(20.dp),
                         )
                     } else {
                         Modifier
                     }
                 )
                 .liquidPressClickable(onClick = onClick)
-                .padding(horizontal = if (label != null) 9.dp else 8.dp)
+                .padding(horizontal = if (label != null) 11.dp else 10.dp)
                 .testTag("stabilization_toggle_button"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Icon(
             imageVector =
-                if (mode == VideoStabilizationMode.HORIZON_LOCK) Icons.Rounded.Lock
+                if (mode == VideoStabilizationMode.GYRO) Icons.Rounded.Lock
                 else Icons.Rounded.ScreenRotation,
             contentDescription = stringResource(R.string.cd_stabilization_toggle),
             tint = tint,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier.size(18.dp),
         )
         if (label != null) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = accent,
             )
@@ -425,10 +479,10 @@ private fun FormatResolutionPill(
     Box(
         modifier =
             Modifier.minimumInteractiveComponentSize()
-                .height(36.dp)
-                .liquidGlassSurface(shape = RoundedCornerShape(18.dp), cornerRadius = 18.dp)
+                .height(40.dp)
+                .liquidGlassSurface(shape = RoundedCornerShape(20.dp), cornerRadius = 20.dp)
                 .liquidPressClickable(onClick = onClick)
-                .padding(horizontal = 9.dp, vertical = 3.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
                 .semantics { contentDescription = formatCd }
                 .testTag("format_badge_button"),
         contentAlignment = Alignment.Center,
@@ -443,7 +497,7 @@ private fun FormatResolutionPill(
                 Text(
                     text = res.resLabel,
                     style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
-                    fontSize = 9.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = CameraTextPrimary,
                 )
@@ -473,7 +527,7 @@ private fun FormatResolutionPill(
             Text(
                 text = badgeText,
                 style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color =
                     if (uiState.rawCaptureEnabled && uiState.capabilities.supportsRawCapture) accent
@@ -484,13 +538,13 @@ private fun FormatResolutionPill(
 }
 
 @Composable
-private fun SixDotGridGlyph(color: Color) {
-    Canvas(modifier = Modifier.size(19.dp)) {
-        val colStep = size.width / 3.2f
-        val rowStep = size.height / 3.2f
+internal fun SixDotGridGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(21.dp)) {
+        val colStep = size.width / 3.1f
+        val rowStep = size.height / 3.1f
         val startX = (size.width - colStep * 2f) / 2f
         val startY = (size.height - rowStep) / 2f
-        val dotRadius = 1.9.dp.toPx()
+        val dotRadius = 2.1.dp.toPx()
         for (row in 0..1) {
             for (col in 0..2) {
                 drawCircle(

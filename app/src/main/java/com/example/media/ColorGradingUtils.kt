@@ -146,7 +146,14 @@ object ColorGradingUtils {
             isFilterEnabled &&
                 (abs(grading.tone) >= 0.02f ||
                     abs(grading.warmth) >= 0.02f ||
-                    abs(grading.saturation) >= 0.02f)
+                    abs(grading.saturation) >= 0.02f ||
+                    abs(grading.brightness) >= 0.02f ||
+                    abs(grading.contrast) >= 0.02f ||
+                    abs(grading.tintBalance) >= 0.02f ||
+                    grading.fade >= 0.02f ||
+                    abs(grading.redBalance) >= 0.02f ||
+                    abs(grading.greenBalance) >= 0.02f ||
+                    abs(grading.blueBalance) >= 0.02f)
 
         if (!hasPreset && tintValues == null && !hasGrading) {
             return null
@@ -167,19 +174,21 @@ object ColorGradingUtils {
             combined.postConcat(ColorMatrix(tintValues))
         }
 
-        // 3. Apply 2D Color Pad: Warmth (X) + Tone (Y) + Vibrance/Saturation
-        if (isFilterEnabled && abs(grading.warmth) >= 0.02f) {
+        // 3. Warmth (Cool Cyan <-> Warm Amber) & Tint (Green <-> Magenta)
+        if (isFilterEnabled && (abs(grading.warmth) >= 0.02f || abs(grading.tintBalance) >= 0.02f)) {
             val w = grading.warmth.coerceIn(-1f, 1f)
-            val rScale = 1f + w * 0.14f
-            val gScale = 1f + w * 0.03f
-            val bScale = 1f - w * 0.16f
-            val rShift = w * 14f
-            val bShift = -w * 14f
+            val tb = grading.tintBalance.coerceIn(-1f, 1f)
+            val rScale = (1f + w * 0.14f + tb * 0.08f).coerceIn(0.65f, 1.45f)
+            val gScale = (1f + w * 0.03f - tb * 0.14f).coerceIn(0.65f, 1.45f)
+            val bScale = (1f - w * 0.16f + tb * 0.08f).coerceIn(0.65f, 1.45f)
+            val rShift = w * 14f + tb * 10f
+            val gShift = -tb * 14f
+            val bShift = -w * 14f + tb * 10f
             combined.postConcat(
                 ColorMatrix(
                     floatArrayOf(
                         rScale, 0f, 0f, 0f, rShift,
-                        0f, gScale, 0f, 0f, 0f,
+                        0f, gScale, 0f, 0f, gShift,
                         0f, 0f, bScale, 0f, bShift,
                         0f, 0f, 0f, 1f, 0f,
                     )
@@ -187,22 +196,75 @@ object ColorGradingUtils {
             )
         }
 
-        if (isFilterEnabled && abs(grading.tone) >= 0.02f) {
+        // 4. Brightness, Contrast & Tone Curve
+        if (isFilterEnabled &&
+            (abs(grading.tone) >= 0.02f ||
+                abs(grading.brightness) >= 0.02f ||
+                abs(grading.contrast) >= 0.02f)
+        ) {
             val tone = grading.tone.coerceIn(-1f, 1f)
-            val contrast = if (tone < 0f) 1f + (-tone * 0.24f) else 1f - (tone * 0.08f)
-            val offset = tone * 24f + (1f - contrast) * 128f * 0.35f
+            val bright = grading.brightness.coerceIn(-1f, 1f)
+            val cont = grading.contrast.coerceIn(-1f, 1f)
+            val toneContrast = if (tone < 0f) 1f + (-tone * 0.22f) else 1f - (tone * 0.08f)
+            val totalContrast = (toneContrast * (1f + cont * 0.36f)).coerceIn(0.60f, 1.55f)
+            val offset =
+                tone * 22f +
+                    bright * 38f +
+                    (1f - totalContrast) * 128f * 0.48f
             combined.postConcat(
                 ColorMatrix(
                     floatArrayOf(
-                        contrast, 0f, 0f, 0f, offset,
-                        0f, contrast, 0f, 0f, offset,
-                        0f, 0f, contrast, 0f, offset,
+                        totalContrast, 0f, 0f, 0f, offset,
+                        0f, totalContrast, 0f, 0f, offset,
+                        0f, 0f, totalContrast, 0f, offset,
                         0f, 0f, 0f, 1f, 0f,
                     )
                 )
             )
         }
 
+        // 5. Film Matte Fade (lifts black floor while tapering top highlights)
+        if (isFilterEnabled && grading.fade >= 0.02f) {
+            val f = grading.fade.coerceIn(0f, 1f)
+            val scale = 1f - f * 0.22f
+            val lift = f * 34f
+            combined.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        scale, 0f, 0f, 0f, lift,
+                        0f, scale, 0f, 0f, lift,
+                        0f, 0f, scale, 0f, lift,
+                        0f, 0f, 0f, 1f, 0f,
+                    )
+                )
+            )
+        }
+
+        // 6. Independent RGB Channel Balance Mixer
+        if (isFilterEnabled &&
+            (abs(grading.redBalance) >= 0.02f ||
+                abs(grading.greenBalance) >= 0.02f ||
+                abs(grading.blueBalance) >= 0.02f)
+        ) {
+            val rBal = grading.redBalance.coerceIn(-1f, 1f)
+            val gBal = grading.greenBalance.coerceIn(-1f, 1f)
+            val bBal = grading.blueBalance.coerceIn(-1f, 1f)
+            val rGain = (1f + rBal * 0.32f).coerceIn(0.55f, 1.45f)
+            val gGain = (1f + gBal * 0.32f).coerceIn(0.55f, 1.45f)
+            val bGain = (1f + bBal * 0.32f).coerceIn(0.55f, 1.45f)
+            combined.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        rGain, 0f, 0f, 0f, rBal * 18f,
+                        0f, gGain, 0f, 0f, gBal * 18f,
+                        0f, 0f, bGain, 0f, bBal * 18f,
+                        0f, 0f, 0f, 1f, 0f,
+                    )
+                )
+            )
+        }
+
+        // 7. Vibrance / Saturation
         if (isFilterEnabled && abs(grading.saturation) >= 0.02f) {
             val sat = (1f + grading.saturation.coerceIn(-1f, 1f) * 0.65f).coerceIn(0.15f, 1.85f)
             val satMatrix = ColorMatrix().apply { setSaturation(sat) }

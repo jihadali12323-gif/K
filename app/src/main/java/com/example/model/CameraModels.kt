@@ -228,6 +228,50 @@ enum class PhotoFilter(
         0xFF2B2D42,
         0xFF8D99AE,
     ),
+    KODAK_PORTRA(
+        R.string.filter_kodak_portra,
+        floatArrayOf(
+            1.08f, 0.04f, 0.01f, 0f, 10f,
+            0.02f, 1.04f, 0.02f, 0f, 8f,
+            0.01f, 0.03f, 0.96f, 0f, 6f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+        0xFFE6B89C,
+        0xFFFAD2B8,
+    ),
+    FUJI_VELVIA(
+        R.string.filter_fuji_velvia,
+        floatArrayOf(
+            1.28f, -0.08f, -0.04f, 0f, -4f,
+            -0.06f, 1.24f, -0.06f, 0f, -2f,
+            -0.04f, -0.06f, 1.30f, 0f, 2f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+        0xFF00BBF9,
+        0xFFF15BB5,
+    ),
+    NOIR_SILVER(
+        R.string.filter_noir_silver,
+        floatArrayOf(
+            0.30f, 0.59f, 0.11f, 0f, -22f,
+            0.30f, 0.59f, 0.11f, 0f, -22f,
+            0.30f, 0.59f, 0.11f, 0f, -18f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+        0xFF0D0F14,
+        0xFF6B7280,
+    ),
+    SUNSET_GLOW(
+        R.string.filter_sunset_glow,
+        floatArrayOf(
+            1.22f, 0.08f, -0.04f, 0f, 14f,
+            0.03f, 1.02f, -0.02f, 0f, 4f,
+            -0.04f, 0.02f, 0.88f, 0f, -8f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+        0xFFFF4D6D,
+        0xFFFF9E00,
+    ),
 }
 
 enum class ColorTintMode(
@@ -239,28 +283,40 @@ enum class ColorTintMode(
 ) {
     NONE(R.string.tint_none, 0xFF707888, 0f, 0f, 0f),
     CRIMSON(R.string.tint_crimson, 0xFFE63946, 0.34f, -0.14f, -0.16f),
+    WARM_CORAL(R.string.tint_warm_coral, 0xFFFF6F61, 0.30f, 0.02f, -0.14f),
     SUNSET(R.string.tint_sunset, 0xFFFF6B35, 0.32f, 0.08f, -0.24f),
     AMBER_GOLD(R.string.tint_gold, 0xFFFFB703, 0.28f, 0.16f, -0.26f),
     LIME(R.string.tint_lime, 0xFF9EF01A, 0.04f, 0.28f, -0.24f),
+    MINT(R.string.tint_mint, 0xFF52E5A7, -0.16f, 0.28f, 0.08f),
     EMERALD(R.string.tint_emerald, 0xFF10B981, -0.20f, 0.28f, 0.04f),
     TEAL(R.string.tint_teal, 0xFF00B4D8, -0.24f, 0.14f, 0.24f),
+    CYAN_ICE(R.string.tint_cyan_ice, 0xFF72EFDD, -0.22f, 0.16f, 0.28f),
     OCEAN(R.string.tint_ocean, 0xFF0077B6, -0.22f, 0.02f, 0.30f),
     COBALT(R.string.tint_cobalt, 0xFF3A86FF, -0.16f, -0.02f, 0.34f),
     INDIGO(R.string.tint_indigo, 0xFF5E60CE, -0.04f, -0.14f, 0.32f),
+    LAVENDER(R.string.tint_lavender, 0xFFB892FF, 0.10f, -0.08f, 0.28f),
     VIOLET(R.string.tint_violet, 0xFF9D4EDD, 0.16f, -0.18f, 0.30f),
     MAGENTA(R.string.tint_magenta, 0xFFE040FB, 0.28f, -0.20f, 0.24f),
     ROSE(R.string.tint_rose, 0xFFFF5D8F, 0.30f, -0.10f, 0.12f),
     PEACH(R.string.tint_peach, 0xFFFF9E7D, 0.26f, 0.09f, -0.08f),
+    SEPIA(R.string.tint_sepia, 0xFFC68B59, 0.22f, 0.08f, -0.26f),
     CYBER_NEON(R.string.tint_cyber_neon, 0xFF00F5D4, -0.18f, 0.24f, 0.22f),
 }
 
 data class ColorGradingConfig(
-    val tone: Float = 0f,       // -1f (deep rich contrast) .. +1f (lifted airy)
-    val warmth: Float = 0f,     // -1f (cool cyan) .. +1f (warm amber)
-    val saturation: Float = 0f, // -1f (muted) .. +1f (vibrant)
-    val intensity: Float = 1f,  // 0f .. 1f master blend for preset
+    val tone: Float = 0f,         // -1f (deep rich contrast) .. +1f (lifted airy)
+    val warmth: Float = 0f,       // -1f (cool cyan) .. +1f (warm amber)
+    val saturation: Float = 0f,   // -1f (muted) .. +1f (vibrant)
+    val intensity: Float = 1f,    // 0f .. 1f master blend for preset
     val tintMode: ColorTintMode = ColorTintMode.NONE,
     val tintIntensity: Float = 0.48f,
+    val brightness: Float = 0f,   // -1f .. +1f exposure offset
+    val contrast: Float = 0f,     // -1f .. +1f contrast boost/soften
+    val tintBalance: Float = 0f,  // -1f (green) .. +1f (magenta)
+    val fade: Float = 0f,         // 0f .. 1f film matte black lift
+    val redBalance: Float = 0f,   // -1f .. +1f red channel balance
+    val greenBalance: Float = 0f, // -1f .. +1f green channel balance
+    val blueBalance: Float = 0f,  // -1f .. +1f blue channel balance
 ) {
     val isNeutral: Boolean
         get() =
@@ -268,7 +324,14 @@ data class ColorGradingConfig(
                 kotlin.math.abs(warmth) < 0.01f &&
                 kotlin.math.abs(saturation) < 0.01f &&
                 intensity >= 0.99f &&
-                tintMode == ColorTintMode.NONE
+                tintMode == ColorTintMode.NONE &&
+                kotlin.math.abs(brightness) < 0.01f &&
+                kotlin.math.abs(contrast) < 0.01f &&
+                kotlin.math.abs(tintBalance) < 0.01f &&
+                fade < 0.01f &&
+                kotlin.math.abs(redBalance) < 0.01f &&
+                kotlin.math.abs(greenBalance) < 0.01f &&
+                kotlin.math.abs(blueBalance) < 0.01f
 }
 
 enum class PortraitLighting(@StringRes val labelRes: Int) {
@@ -327,14 +390,16 @@ enum class VideoBitrateOption(
 
 enum class VideoStabilizationMode(@StringRes val labelRes: Int) {
     OFF(R.string.stab_off),
-    STEADY(R.string.stab_steady),
-    HORIZON_LOCK(R.string.stab_horizon_lock);
+    OIS(R.string.stab_ois),
+    STEADY(R.string.stab_eis),
+    GYRO(R.string.stab_gyro);
 
     fun next(): VideoStabilizationMode =
         when (this) {
-            OFF -> STEADY
-            STEADY -> HORIZON_LOCK
-            HORIZON_LOCK -> OFF
+            OFF -> OIS
+            OIS -> STEADY
+            STEADY -> GYRO
+            GYRO -> OFF
         }
 }
 
@@ -411,7 +476,11 @@ data class CapturedMedia(
     val shutterLabel: String? = null,
     val focalLengthLabel: String? = null,
     val apertureLabel: String? = null,
-)
+    val livePhotoFramesDir: String? = null,
+) {
+    val isLivePhoto: Boolean
+        get() = !livePhotoFramesDir.isNullOrBlank()
+}
 
 data class AppSettings(
     val photoQualityPercent: Int = 95,
@@ -424,6 +493,8 @@ data class AppSettings(
     val timerSoundEnabled: Boolean = true,
     val appTheme: AppThemeOption = AppThemeOption.OBSIDIAN_GOLD,
     val defaultHdrEnabled: Boolean = false,
+    val glassBlurLevel: Float = 0.62f,
+    val glassLiquidLevel: Float = 0.68f,
 )
 
 data class CameraCapabilities(
@@ -432,7 +503,11 @@ data class CameraCapabilities(
     val hasFrontCamera: Boolean = true,
     val hasFlashUnit: Boolean = false,
     val minZoomRatio: Float = 1f,
-    val maxZoomRatio: Float = 8f,
+    val maxZoomRatio: Float = 10f,
+    val hardwareMinZoomRatio: Float = 1f,
+    val hardwareMaxZoomRatio: Float = 10f,
+    val ultraWideLensId: String? = null,
+    val wideLensId: String? = null,
     val exposureMinIndex: Int = -12,
     val exposureMaxIndex: Int = 12,
     val exposureStepEv: Float = 0.25f,
@@ -441,6 +516,7 @@ data class CameraCapabilities(
     val supports4k: Boolean = false,
     val maxSupportedFps: Int = 30,
     val supportsVideoStabilization: Boolean = false,
+    val supportsOis: Boolean = false,
     val supportedVideoOptions: List<VideoResolutionOption> = listOf(VideoResolutionOption.FHD_30),
     val supportsManualSensor: Boolean = false,
     val isoMin: Int = 100,
@@ -493,7 +569,9 @@ data class CameraUiState(
     val selectedPhotoResolution: PhotoResolutionOption? = null,
     val rawCaptureEnabled: Boolean = false,
     val hdrEnabled: Boolean = false,
+    val isLivePhotoEnabled: Boolean = false,
     val zoomRatio: Float = 1f,
+    val zoomVelocity: Float = 0f,
     val isZoomDialExpanded: Boolean = false,
     val exposureIndex: Int = 0,
     val showExposureSlider: Boolean = false,
@@ -530,7 +608,14 @@ data class CameraUiState(
                     colorGrading.tintMode != ColorTintMode.NONE ||
                     kotlin.math.abs(colorGrading.tone) >= 0.02f ||
                     kotlin.math.abs(colorGrading.warmth) >= 0.02f ||
-                    kotlin.math.abs(colorGrading.saturation) >= 0.02f)
+                    kotlin.math.abs(colorGrading.saturation) >= 0.02f ||
+                    kotlin.math.abs(colorGrading.brightness) >= 0.02f ||
+                    kotlin.math.abs(colorGrading.contrast) >= 0.02f ||
+                    kotlin.math.abs(colorGrading.tintBalance) >= 0.02f ||
+                    colorGrading.fade >= 0.02f ||
+                    kotlin.math.abs(colorGrading.redBalance) >= 0.02f ||
+                    kotlin.math.abs(colorGrading.greenBalance) >= 0.02f ||
+                    kotlin.math.abs(colorGrading.blueBalance) >= 0.02f)
 
     val effectiveAspectRatio: AspectRatioOption
         get() =
@@ -546,13 +631,22 @@ data class CameraUiState(
         get() {
             val minZ = capabilities.minZoomRatio
             val maxZ = capabilities.maxZoomRatio
-            val stops = mutableListOf<Float>()
-            if (minZ < 0.85f) {
-                stops.add((minZ * 10f).toInt() / 10f)
+            val minStop =
+                if (minZ <= 0.72f) {
+                    if (minZ <= 0.56f) 0.5f else (minZ * 10f).toInt() / 10f
+                } else {
+                    1.0f
+                }
+            val maxStop =
+                when {
+                    maxZ >= 9.5f -> 10.0f
+                    maxZ >= 1.8f -> (maxZ * 10f).toInt() / 10f
+                    else -> minStop
+                }
+            return if (kotlin.math.abs(maxStop - minStop) < 0.1f) {
+                listOf(minStop)
+            } else {
+                listOf(minStop, maxStop)
             }
-            stops.add(1.0f)
-            if (maxZ >= 2.0f) stops.add(2.0f)
-            if (maxZ >= 5.0f) stops.add(5.0f) else if (maxZ >= 3.0f) stops.add(3.0f)
-            return stops
         }
 }

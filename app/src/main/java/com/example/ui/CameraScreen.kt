@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -76,9 +77,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.camera.ZoomControllerState
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.DrawerSection
+import kotlinx.coroutines.flow.StateFlow
 import com.example.ui.components.CinematicGlassPanel
 import com.example.ui.components.ColorStylesSheet
 import com.example.ui.components.GalleryScreen
@@ -92,6 +95,7 @@ import com.example.ui.components.LiquidTextShadow
 import com.example.ui.components.LocalGlassBackdrop
 import com.example.ui.components.ProDrawerTray
 import com.example.ui.components.SettingsScreen
+import com.example.ui.components.SixDotGridGlyph
 import com.example.ui.components.TopControlBar
 import com.example.ui.components.ViewfinderStage
 import com.example.ui.components.formatZoomLabel
@@ -201,6 +205,8 @@ fun CameraScreen(
                 blurredBitmap = glassBackdropBitmap,
                 rootWidthPx = rootSize.width.toFloat(),
                 rootHeightPx = rootSize.height.toFloat(),
+                blurLevel = uiState.appSettings.glassBlurLevel,
+                liquidLevel = uiState.appSettings.glassLiquidLevel,
             )
     ) {
         Box(
@@ -333,12 +339,16 @@ private fun PortraitCameraLayout(
     Box(modifier = Modifier.fillMaxSize().background(CameraBlack)) {
         ViewfinderStage(
             uiState = uiState,
+            zoomStateFlow = viewModel.zoomState,
             onPreviewViewReady = onPreviewViewReady,
             onGlassBackdropUpdated = onGlassBackdropUpdated,
             onTapFocus = viewModel::onViewfinderTap,
             onLongPressFocusLock = viewModel::onViewfinderLongPress,
             onUnlockFocus = viewModel::unlockFocus,
             onPinchZoom = viewModel::setZoomRatio,
+            onPinchZoomStart = viewModel::onPinchZoomStart,
+            onPinchZoomEnd = viewModel::onPinchZoomEnd,
+            livePhotoBuffer = viewModel.livePhotoBuffer,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -347,35 +357,10 @@ private fun PortraitCameraLayout(
                 uiState = uiState,
                 onFlashClick = viewModel::cycleFlash,
                 onToggleHdr = viewModel::toggleHdr,
+                onLivePhotoToggle = viewModel::toggleLivePhoto,
                 onFormatBadgeClick = viewModel::cycleTopFormatBadge,
                 onStabilizationClick = viewModel::cycleStabilizationMode,
                 onColorStylesToggle = { viewModel.toggleDrawer(DrawerSection.COLOR_STYLES) },
-                onProDrawerToggle = { viewModel.toggleDrawer(DrawerSection.PRO_CONTROLS) },
-                onOpenSettings = viewModel::openSettings,
-            )
-
-            ProDrawerTray(
-                uiState = uiState,
-                onTimerClick = viewModel::cycleTimer,
-                onAspectRatioClick = { viewModel.setAspectRatio(uiState.aspectRatio.next()) },
-                onToggleGrid = viewModel::toggleGrid,
-                onToggleLevel = viewModel::toggleLevel,
-                onToggleHdr = viewModel::toggleHdr,
-                onToggleRawCapture = viewModel::toggleRawCapture,
-                onSelectLens = viewModel::selectLens,
-                onSelectPhotoResolution = viewModel::selectPhotoResolution,
-                onSelectVideoResolution = viewModel::setVideoResolution,
-                onSelectVideoBitrate = viewModel::setVideoBitrate,
-                onSelectStabilization = viewModel::setStabilizationMode,
-                onManualIsoChange = viewModel::setManualIso,
-                onResetIsoAuto = viewModel::resetIsoAuto,
-                onManualShutterChange = viewModel::setManualShutter,
-                onResetShutterAuto = viewModel::resetShutterAuto,
-                onManualFocusChange = viewModel::setManualFocus,
-                onResetAutoFocus = viewModel::resetAutoFocus,
-                onSelectWhiteBalance = viewModel::setWhiteBalance,
-                onExposureChange = viewModel::setExposureIndex,
-                onResetAllManual = viewModel::resetAllManualControls,
                 onOpenSettings = viewModel::openSettings,
             )
 
@@ -384,15 +369,7 @@ private fun PortraitCameraLayout(
                 onSelectFilter = viewModel::setFilter,
                 onSelectColorTint = viewModel::setColorTintMode,
                 onToggleFilterEnabled = viewModel::setFilterEnabled,
-                onUpdateGrading = { tone, warmth, saturation, intensity, tintIntensity ->
-                    viewModel.updateColorGrading(
-                        tone = tone,
-                        warmth = warmth,
-                        saturation = saturation,
-                        intensity = intensity,
-                        tintIntensity = tintIntensity,
-                    )
-                },
+                onUpdateConfig = viewModel::updateColorGradingConfig,
                 onReset = viewModel::resetColorStyle,
                 onClose = viewModel::closeDrawer,
             )
@@ -427,9 +404,25 @@ private fun PortraitCameraLayout(
             }
         }
 
-        if (uiState.countdownRemaining == 0) {
+        AnimatedVisibility(
+            visible =
+                uiState.countdownRemaining == 0 &&
+                    uiState.drawerSection != DrawerSection.PRO_CONTROLS,
+            enter =
+                fadeIn(tween(190)) +
+                    slideInVertically(
+                        animationSpec =
+                            spring(
+                                dampingRatio = 0.88f,
+                                stiffness = Spring.StiffnessMediumLow,
+                            )
+                    ) { it / 2 },
+            exit = fadeOut(tween(130)) + slideOutVertically(animationSpec = tween(130)) { it / 2 },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             LiquidGlassZoomDeck(
                 uiState = uiState,
+                zoomStateFlow = viewModel.zoomState,
                 onZoomDragDelta = viewModel::dragZoomBy,
                 onZoomFling = viewModel::flingZoomBy,
                 onZoomPresetSelected = viewModel::animateZoomTo,
@@ -449,6 +442,7 @@ private fun PortraitCameraLayout(
                 onToggleRawCapture = viewModel::toggleRawCapture,
                 onResetAllManual = viewModel::resetAllManualControls,
                 onCinematicApertureChange = viewModel::setPortraitAperture,
+                onQuickMenuToggle = { viewModel.toggleDrawer(DrawerSection.PRO_CONTROLS) },
                 onShutterClick = onShutterClick,
                 onFlipCamera = viewModel::flipCamera,
                 onOpenGallery = {
@@ -456,9 +450,57 @@ private fun PortraitCameraLayout(
                 },
                 onTogglePauseRecording = viewModel::togglePauseRecording,
                 onCaptureVideoSnapshot = viewModel::captureVideoSnapshot,
-                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+
+        if (uiState.drawerSection == DrawerSection.PRO_CONTROLS && !uiState.isRecording) {
+            Box(
+                modifier =
+                    Modifier.fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = viewModel::closeDrawer,
+                        )
+                        .testTag("pro_drawer_dismiss_scrim")
+            )
+        }
+
+        ProDrawerTray(
+            uiState = uiState,
+            onFlashClick = viewModel::cycleFlash,
+            onStabilizationClick = viewModel::cycleStabilizationMode,
+            onAspectRatioClick = viewModel::cycleAspectRatio,
+            onCycleQuality = viewModel::cycleQuality,
+            onToggleGrid = viewModel::toggleGrid,
+            onTimerClick = viewModel::cycleTimer,
+            onToggleLevel = viewModel::toggleLevel,
+            onOpenColorStyles = { viewModel.toggleDrawer(DrawerSection.COLOR_STYLES) },
+            onUpdateGlassStyle = viewModel::updateGlassStyle,
+            onToggleCinematicMode = viewModel::toggleCinematicMode,
+            onToggleHdr = viewModel::toggleHdr,
+            onToggleRawCapture = viewModel::toggleRawCapture,
+            onSelectLens = viewModel::selectLens,
+            onSelectPhotoResolution = viewModel::selectPhotoResolution,
+            onSelectVideoResolution = viewModel::setVideoResolution,
+            onSelectVideoBitrate = viewModel::setVideoBitrate,
+            onSelectStabilization = viewModel::setStabilizationMode,
+            onManualIsoChange = viewModel::setManualIso,
+            onResetIsoAuto = viewModel::resetIsoAuto,
+            onManualShutterChange = viewModel::setManualShutter,
+            onResetShutterAuto = viewModel::resetShutterAuto,
+            onManualFocusChange = viewModel::setManualFocus,
+            onResetAutoFocus = viewModel::resetAutoFocus,
+            onSelectWhiteBalance = viewModel::setWhiteBalance,
+            onExposureChange = viewModel::setExposureIndex,
+            onResetAllManual = viewModel::resetAllManualControls,
+            onOpenSettings = viewModel::openSettings,
+            onClose = viewModel::closeDrawer,
+            modifier =
+                Modifier.align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 28.dp),
+        )
     }
 }
 
@@ -474,12 +516,16 @@ private fun LandscapeCameraLayout(
     Box(modifier = Modifier.fillMaxSize().background(CameraBlack)) {
         ViewfinderStage(
             uiState = uiState,
+            zoomStateFlow = viewModel.zoomState,
             onPreviewViewReady = onPreviewViewReady,
             onGlassBackdropUpdated = onGlassBackdropUpdated,
             onTapFocus = viewModel::onViewfinderTap,
             onLongPressFocusLock = viewModel::onViewfinderLongPress,
             onUnlockFocus = viewModel::unlockFocus,
             onPinchZoom = viewModel::setZoomRatio,
+            onPinchZoomStart = viewModel::onPinchZoomStart,
+            onPinchZoomEnd = viewModel::onPinchZoomEnd,
+            livePhotoBuffer = viewModel.livePhotoBuffer,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -489,18 +535,24 @@ private fun LandscapeCameraLayout(
                     uiState = uiState,
                     onFlashClick = viewModel::cycleFlash,
                     onToggleHdr = viewModel::toggleHdr,
+                    onLivePhotoToggle = viewModel::toggleLivePhoto,
                     onFormatBadgeClick = viewModel::cycleTopFormatBadge,
                     onStabilizationClick = viewModel::cycleStabilizationMode,
                     onColorStylesToggle = { viewModel.toggleDrawer(DrawerSection.COLOR_STYLES) },
-                    onProDrawerToggle = { viewModel.toggleDrawer(DrawerSection.PRO_CONTROLS) },
                     onOpenSettings = viewModel::openSettings,
                 )
                 ProDrawerTray(
                     uiState = uiState,
-                    onTimerClick = viewModel::cycleTimer,
-                    onAspectRatioClick = { viewModel.setAspectRatio(uiState.aspectRatio.next()) },
+                    onFlashClick = viewModel::cycleFlash,
+                    onStabilizationClick = viewModel::cycleStabilizationMode,
+                    onAspectRatioClick = viewModel::cycleAspectRatio,
+                    onCycleQuality = viewModel::cycleQuality,
                     onToggleGrid = viewModel::toggleGrid,
+                    onTimerClick = viewModel::cycleTimer,
                     onToggleLevel = viewModel::toggleLevel,
+                    onOpenColorStyles = { viewModel.toggleDrawer(DrawerSection.COLOR_STYLES) },
+                    onUpdateGlassStyle = viewModel::updateGlassStyle,
+                    onToggleCinematicMode = viewModel::toggleCinematicMode,
                     onToggleHdr = viewModel::toggleHdr,
                     onToggleRawCapture = viewModel::toggleRawCapture,
                     onSelectLens = viewModel::selectLens,
@@ -518,21 +570,15 @@ private fun LandscapeCameraLayout(
                     onExposureChange = viewModel::setExposureIndex,
                     onResetAllManual = viewModel::resetAllManualControls,
                     onOpenSettings = viewModel::openSettings,
+                    onClose = viewModel::closeDrawer,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp),
                 )
                 ColorStylesSheet(
                     uiState = uiState,
                     onSelectFilter = viewModel::setFilter,
                     onSelectColorTint = viewModel::setColorTintMode,
                     onToggleFilterEnabled = viewModel::setFilterEnabled,
-                    onUpdateGrading = { tone, warmth, saturation, intensity, tintIntensity ->
-                        viewModel.updateColorGrading(
-                            tone = tone,
-                            warmth = warmth,
-                            saturation = saturation,
-                            intensity = intensity,
-                            tintIntensity = tintIntensity,
-                        )
-                    },
+                    onUpdateConfig = viewModel::updateColorGradingConfig,
                     onReset = viewModel::resetColorStyle,
                     onClose = viewModel::closeDrawer,
                 )
@@ -571,57 +617,19 @@ private fun LandscapeCameraLayout(
             }
 
             if (uiState.countdownRemaining == 0) {
-                Row(
+                LandscapeZoomBar(
+                    zoomStateFlow = viewModel.zoomState,
+                    zoomStops = uiState.zoomStops,
+                    accent = accent,
+                    onAnimateZoomTo = viewModel::animateZoomTo,
+                    onSetZoomRatio = viewModel::setZoomRatio,
+                    onZoomInteractionEnd = viewModel::onPinchZoomEnd,
                     modifier =
                         Modifier.align(Alignment.BottomCenter)
                             .navigationBarsPadding()
                             .padding(bottom = 14.dp)
-                            .widthIn(max = 420.dp)
-                            .liquidGlassSurface(
-                                shape = RoundedCornerShape(24.dp),
-                                cornerRadius = 24.dp,
-                            )
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    uiState.zoomStops.forEach { stop ->
-                        val active = kotlin.math.abs(uiState.zoomRatio - stop) < 0.25f
-                        Text(
-                            text = "${formatZoomLabel(stop)}x",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (active) accent else CameraTextPrimary,
-                            modifier =
-                                Modifier.clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (active) accent.copy(alpha = 0.22f)
-                                        else Color.Transparent
-                                    )
-                                    .liquidPressClickable { viewModel.animateZoomTo(stop) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    Slider(
-                        value = uiState.zoomRatio,
-                        onValueChange = viewModel::setZoomRatio,
-                        valueRange =
-                            uiState.capabilities.minZoomRatio..uiState.capabilities.maxZoomRatio
-                                .coerceAtLeast(uiState.capabilities.minZoomRatio + 0.5f),
-                        colors =
-                            SliderDefaults.colors(
-                                thumbColor = accent,
-                                activeTrackColor = accent,
-                                inactiveTrackColor = CameraGlassBorder,
-                            ),
-                        modifier = Modifier.weight(1f).testTag("landscape_zoom_slider"),
-                    )
-                    Text(
-                        text = "${formatZoomLabel(uiState.zoomRatio)}x",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = accent,
-                    )
-                }
+                            .widthIn(max = 420.dp),
+                )
             }
         }
 
@@ -669,13 +677,43 @@ private fun LandscapeCameraLayout(
                     }
                 }
 
-                IosShutterButton(
-                    isVideoMode = uiState.mode.isVideoMode,
-                    isRecording = uiState.isRecording,
-                    isCountdownActive = uiState.countdownRemaining > 0,
-                    enabled = uiState.cameraAvailable && !uiState.isCapturing,
-                    onClick = onShutterClick,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IosShutterButton(
+                        isVideoMode = uiState.mode.isVideoMode,
+                        isRecording = uiState.isRecording,
+                        isCountdownActive = uiState.countdownRemaining > 0,
+                        enabled = uiState.cameraAvailable && !uiState.isCapturing,
+                        onClick = onShutterClick,
+                    )
+
+                    if (!uiState.isRecording) {
+                        val menuOpen = uiState.drawerSection == DrawerSection.PRO_CONTROLS
+                        Box(
+                            modifier =
+                                Modifier.minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .liquidGlassSurface(
+                                        shape = CircleShape,
+                                        cornerRadius = 20.dp,
+                                        tintColor =
+                                            if (menuOpen) accent.copy(alpha = 0.24f)
+                                            else Color(0x34FFFFFF),
+                                    )
+                                    .liquidPressClickable {
+                                        viewModel.toggleDrawer(DrawerSection.PRO_CONTROLS)
+                                    }
+                                    .testTag("landscape_pro_drawer_toggle"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SixDotGridGlyph(
+                                color = if (menuOpen) accent else CameraTextPrimary
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -819,5 +857,74 @@ private fun CameraPermissionPrompt(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LandscapeZoomBar(
+    zoomStateFlow: StateFlow<ZoomControllerState>,
+    zoomStops: List<Float>,
+    accent: Color,
+    onAnimateZoomTo: (Float) -> Unit,
+    onSetZoomRatio: (Float) -> Unit,
+    onZoomInteractionEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val zoomState by zoomStateFlow.collectAsStateWithLifecycle()
+    val minZ = zoomState.minZoomRatio.coerceAtLeast(0.5f)
+    val maxZ = zoomState.maxZoomRatio.coerceAtLeast(minZ + 0.5f)
+
+    Row(
+        modifier =
+            modifier
+                .liquidGlassSurface(
+                    shape = RoundedCornerShape(24.dp),
+                    cornerRadius = 24.dp,
+                )
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        zoomStops.forEach { stop ->
+            val active =
+                zoomStops.size == 1 ||
+                    if (stop < 1f) {
+                        zoomState.zoomRatio <= 0.72f
+                    } else {
+                        kotlin.math.abs(zoomState.zoomRatio - stop) <= (stop * 0.14f).coerceAtLeast(0.25f)
+                    }
+            Text(
+                text = "${formatZoomLabel(stop)}x",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (active) accent else CameraTextPrimary,
+                modifier =
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (active) accent.copy(alpha = 0.22f)
+                            else Color.Transparent
+                        )
+                        .liquidPressClickable { onAnimateZoomTo(stop) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        Slider(
+            value = zoomState.zoomRatio.coerceIn(minZ, maxZ),
+            onValueChange = onSetZoomRatio,
+            onValueChangeFinished = onZoomInteractionEnd,
+            valueRange = minZ..maxZ,
+            colors =
+                SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = CameraGlassBorder,
+                ),
+            modifier = Modifier.weight(1f).testTag("landscape_zoom_slider"),
+        )
+        Text(
+            text = "${formatZoomLabel(zoomState.zoomRatio)}x",
+            style = MaterialTheme.typography.labelLarge,
+            color = accent,
+        )
     }
 }

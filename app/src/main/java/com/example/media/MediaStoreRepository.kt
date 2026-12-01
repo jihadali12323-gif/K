@@ -132,66 +132,76 @@ class MediaStoreRepository(private val context: Context) {
         saveLocation: SaveLocationOption = SaveLocationOption.ZOOMIFY_PRO,
         isoLabel: String? = null,
         shutterLabel: String? = null,
+        digitalZoomScale: Float = 1f,
+        livePreFrames: List<Bitmap> = emptyList(),
+        livePostFrames: List<Bitmap> = emptyList(),
     ): Result<CapturedMedia> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val buffer = imageProxy.planes[0].buffer
-                val bytes = ByteArray(buffer.remaining())
-                buffer.get(bytes)
+                val hasLiveFrames = livePreFrames.size + livePostFrames.size >= 2
+                try {
+                    val buffer = imageProxy.planes[0].buffer
+                    val bytes = ByteArray(buffer.remaining())
+                    buffer.get(bytes)
 
-                val decoded = decodeJpegSafeForMemory(bytes)
+                    val decoded = decodeJpegSafeForMemory(bytes)
 
-                val rotation = imageProxy.imageInfo.rotationDegrees
-                val matrix =
-                    Matrix().apply {
-                        if (rotation != 0) {
-                            postRotate(rotation.toFloat())
+                    val rotation = imageProxy.imageInfo.rotationDegrees
+                    val matrix =
+                        Matrix().apply {
+                            if (rotation != 0) {
+                                postRotate(rotation.toFloat())
+                            }
+                            if (isFrontCamera) {
+                                postScale(-1f, 1f)
+                            }
                         }
-                        if (isFrontCamera) {
-                            postScale(-1f, 1f)
+
+                    val orientedBitmap =
+                        if (rotation != 0 || isFrontCamera) {
+                            Bitmap.createBitmap(
+                                decoded,
+                                0,
+                                0,
+                                decoded.width,
+                                decoded.height,
+                                matrix,
+                                true,
+                            ).also {
+                                if (it !== decoded) decoded.recycle()
+                            }
+                        } else {
+                            decoded
                         }
+
+                    val digitalZoomBitmap = cropToDigitalZoom(orientedBitmap, digitalZoomScale)
+                    if (digitalZoomBitmap !== orientedBitmap) {
+                        orientedBitmap.recycle()
                     }
 
-                val orientedBitmap =
-                    if (rotation != 0 || isFrontCamera) {
-                        Bitmap.createBitmap(
-                            decoded,
-                            0,
-                            0,
-                            decoded.width,
-                            decoded.height,
-                            matrix,
-                            true,
-                        ).also {
-                            if (it !== decoded) decoded.recycle()
-                        }
-                    } else {
-                        decoded
+                    val croppedBitmap = cropToAspectRatio(digitalZoomBitmap, aspectRatio)
+                    if (croppedBitmap !== digitalZoomBitmap) {
+                        digitalZoomBitmap.recycle()
                     }
 
-                val croppedBitmap = cropToAspectRatio(orientedBitmap, aspectRatio)
-                if (croppedBitmap !== orientedBitmap) {
-                    orientedBitmap.recycle()
-                }
-
-                val styledBitmap =
-                    applyPhotoStyling(
-                        source = croppedBitmap,
-                        filter = filter,
-                        colorGrading = colorGrading,
-                        isFilterEnabled = isFilterEnabled,
-                        mode = mode,
-                        portraitLighting = portraitLighting,
-                        portraitBlurStyle = portraitBlurStyle,
-                        portraitAperture = portraitAperture,
-                        focusNormX = focusNormX,
-                        focusNormY = focusNormY,
-                        hdrEnabled = hdrEnabled,
-                        recycleSourceAfterConsume = true,
-                    )
-                if (styledBitmap !== croppedBitmap && !croppedBitmap.isRecycled) {
-                    croppedBitmap.recycle()
-                }
+                    val styledBitmap =
+                        applyPhotoStyling(
+                            source = croppedBitmap,
+                            filter = filter,
+                            colorGrading = colorGrading,
+                            isFilterEnabled = isFilterEnabled,
+                            mode = mode,
+                            portraitLighting = portraitLighting,
+                            portraitBlurStyle = portraitBlurStyle,
+                            portraitAperture = portraitAperture,
+                            focusNormX = focusNormX,
+                            focusNormY = focusNormY,
+                            hdrEnabled = hdrEnabled,
+                            recycleSourceAfterConsume = true,
+                        )
+                    if (styledBitmap !== croppedBitmap && !croppedBitmap.isRecycled) {
+                        croppedBitmap.recycle()
+                    }
 
                 val timestamp = System.currentTimeMillis()
                 val fileName = "IMG_${fileNameFormatter.format(Date(timestamp))}.jpg"
@@ -241,19 +251,59 @@ class MediaStoreRepository(private val context: Context) {
                     styledBitmap.recycle()
                 }
 
-                CapturedMedia(
-                    uri = uri,
-                    isVideo = false,
-                    displayName = fileName,
-                    timestampMs = timestamp,
-                    width = contentValues.getAsInteger(MediaStore.Images.Media.WIDTH) ?: 0,
-                    height = contentValues.getAsInteger(MediaStore.Images.Media.HEIGHT) ?: 0,
-                    modeLabel = if (hdrEnabled) "HDR ${mode.name}" else mode.name,
-                    mimeType = "image/jpeg",
-                    relativePath = saveLocation.imageRelativePath,
-                    isoLabel = isoLabel,
-                    shutterLabel = shutterLabel,
-                )
+                    val liveDir =
+                        if (hasLiveFrames) {
+                            val combinedMatrix =
+                                ColorGradingUtils.buildCombinedColorMatrix(
+                                    filter = filter,
+                                    grading = colorGrading,
+                                    mode = mode,
+                                    portraitLighting = portraitLighting,
+                                    isFilterEnabled = isFilterEnabled,
+                                )
+                            LivePhotoBuffer.saveMotionClip(
+                                context = context,
+                                mediaDisplayName = fileName,
+                                preFrames = livePreFrames,
+                                postFrames = livePostFrames,
+                                colorMatrix = combinedMatrix,
+                                digitalZoomScale = digitalZoomScale,
+                                aspectRatio = aspectRatio,
+                                recycleInputs = true,
+                            )
+                        } else {
+                            (livePreFrames + livePostFrames).forEach {
+                                if (!it.isRecycled) it.recycle()
+                            }
+                            null
+                        }
+
+                    CapturedMedia(
+                        uri = uri,
+                        isVideo = false,
+                        displayName = fileName,
+                        timestampMs = timestamp,
+                        width = contentValues.getAsInteger(MediaStore.Images.Media.WIDTH) ?: 0,
+                        height = contentValues.getAsInteger(MediaStore.Images.Media.HEIGHT) ?: 0,
+                        modeLabel =
+                            when {
+                                liveDir != null && hdrEnabled -> "LIVE HDR"
+                                liveDir != null -> "LIVE"
+                                hdrEnabled -> "HDR ${mode.name}"
+                                else -> mode.name
+                            },
+                        mimeType = "image/jpeg",
+                        relativePath = saveLocation.imageRelativePath,
+                        isoLabel = isoLabel,
+                        shutterLabel = shutterLabel,
+                        livePhotoFramesDir = liveDir,
+                    )
+                } catch (t: Throwable) {
+                    (livePreFrames + livePostFrames).forEach {
+                        if (!it.isRecycled) it.recycle()
+                    }
+                    throw t
+                }
             }
         }
 
@@ -271,12 +321,19 @@ class MediaStoreRepository(private val context: Context) {
         hdrEnabled: Boolean = false,
         jpegQuality: Int = 95,
         saveLocation: SaveLocationOption = SaveLocationOption.ZOOMIFY_PRO,
+        aspectRatio: AspectRatioOption? = null,
     ): Result<CapturedMedia> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val cropped =
+                    if (aspectRatio != null) cropToAspectRatio(bitmap, aspectRatio)
+                    else bitmap
+                if (cropped !== bitmap && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
                 val styledBitmap =
                     applyPhotoStyling(
-                        source = bitmap,
+                        source = cropped,
                         filter = filter,
                         colorGrading = colorGrading,
                         isFilterEnabled = isFilterEnabled,
@@ -289,8 +346,8 @@ class MediaStoreRepository(private val context: Context) {
                         hdrEnabled = hdrEnabled,
                         recycleSourceAfterConsume = true,
                     )
-                if (styledBitmap !== bitmap && !bitmap.isRecycled) {
-                    bitmap.recycle()
+                if (styledBitmap !== cropped && !cropped.isRecycled) {
+                    cropped.recycle()
                 }
 
                 val timestamp = System.currentTimeMillis()
@@ -542,6 +599,7 @@ class MediaStoreRepository(private val context: Context) {
                                 id,
                             )
                         val isDng = name.endsWith(".dng", ignoreCase = true)
+                        val liveDir = if (!isDng) LivePhotoBuffer.resolveLivePhotoDir(context, name) else null
                         items.add(
                             CapturedMedia(
                                 uri = uri,
@@ -550,9 +608,15 @@ class MediaStoreRepository(private val context: Context) {
                                 timestampMs = dateSec * 1000L,
                                 width = cursor.getInt(wCol),
                                 height = cursor.getInt(hCol),
-                                modeLabel = if (isDng) "RAW" else "PHOTO",
+                                modeLabel =
+                                    when {
+                                        isDng -> "RAW"
+                                        liveDir != null -> "LIVE"
+                                        else -> "PHOTO"
+                                    },
                                 sizeBytes = cursor.getLong(sizeCol),
                                 mimeType = cursor.getString(mimeCol) ?: "image/jpeg",
+                                livePhotoFramesDir = liveDir,
                             )
                         )
                         count++
@@ -632,10 +696,30 @@ class MediaStoreRepository(private val context: Context) {
             items.sortedByDescending { it.timestampMs }
         }
 
-    suspend fun deleteMedia(uri: Uri): Boolean =
+    suspend fun deleteMedia(
+        uri: Uri,
+        displayName: String? = null,
+        livePhotoFramesDir: String? = null,
+    ): Boolean =
         withContext(Dispatchers.IO) {
-            runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+            val deleted =
+                runCatching { context.contentResolver.delete(uri, null, null) > 0 }
+                    .getOrDefault(false)
+            if (deleted) {
+                LivePhotoBuffer.deleteLivePhotoDir(context, displayName, livePhotoFramesDir)
+            }
+            deleted
         }
+
+    private fun cropToDigitalZoom(source: Bitmap, zoomScale: Float): Bitmap {
+        if (zoomScale <= 1.02f) return source
+        val clamped = zoomScale.coerceIn(1f, 8f)
+        val cropW = (source.width / clamped).roundToInt().coerceIn(64, source.width)
+        val cropH = (source.height / clamped).roundToInt().coerceIn(64, source.height)
+        val x = ((source.width - cropW) / 2).coerceAtLeast(0)
+        val y = ((source.height - cropH) / 2).coerceAtLeast(0)
+        return Bitmap.createBitmap(source, x, y, cropW, cropH)
+    }
 
     private fun cropToAspectRatio(source: Bitmap, aspectRatio: AspectRatioOption): Bitmap {
         val isPortraitFrame = source.height >= source.width

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -30,6 +31,8 @@ class AppSettingsRepository(private val context: Context) {
         val TIMER_SOUND = booleanPreferencesKey("timer_sound_enabled")
         val APP_THEME = stringPreferencesKey("app_theme")
         val DEFAULT_HDR = booleanPreferencesKey("default_hdr_enabled")
+        val GLASS_BLUR = floatPreferencesKey("glass_blur_level")
+        val GLASS_LIQUID = floatPreferencesKey("glass_liquid_level")
     }
 
     val settingsFlow: Flow<AppSettings> =
@@ -57,6 +60,8 @@ class AppSettingsRepository(private val context: Context) {
                 timerSoundEnabled = prefs[Keys.TIMER_SOUND] ?: true,
                 appTheme = enumOrDefault(prefs[Keys.APP_THEME], AppThemeOption.OBSIDIAN_GOLD),
                 defaultHdrEnabled = prefs[Keys.DEFAULT_HDR] ?: false,
+                glassBlurLevel = (prefs[Keys.GLASS_BLUR] ?: 0.62f).coerceIn(0f, 1f),
+                glassLiquidLevel = (prefs[Keys.GLASS_LIQUID] ?: 0.68f).coerceIn(0f, 1f),
             )
         }
 
@@ -98,6 +103,13 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setDefaultHdrEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.DEFAULT_HDR] = enabled }
+    }
+
+    suspend fun setGlassStyle(blurLevel: Float, liquidLevel: Float) {
+        context.settingsDataStore.edit {
+            it[Keys.GLASS_BLUR] = blurLevel.coerceIn(0f, 1f)
+            it[Keys.GLASS_LIQUID] = liquidLevel.coerceIn(0f, 1f)
+        }
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =

@@ -313,19 +313,30 @@ object PortraitBlurProcessor {
     /**
      * Generates a lightweight, deeply frosted blurred ImageBitmap for live Liquid Glass UI panels.
      */
-    fun createGlassBackdropBlur(source: Bitmap): ImageBitmap? {
+    fun createGlassBackdropBlur(
+        source: Bitmap,
+        blurLevel: Float = 0.62f,
+        liquidLevel: Float = 0.68f,
+    ): ImageBitmap? {
         if (source.width <= 0 || source.height <= 0) return null
+        val clampedBlur = blurLevel.coerceIn(0f, 1f)
+        val clampedLiquid = liquidLevel.coerceIn(0f, 1f)
         val targetW = 76
         val targetH =
             ((targetW.toFloat() / source.width) * source.height).roundToInt().coerceIn(52, 160)
         val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        if (clampedBlur < 0.06f && clampedLiquid < 0.06f) {
+            return scaled.asImageBitmap()
+        }
+        val blurRadius = (1 + (clampedBlur * 13f).roundToInt()).coerceIn(1, 14)
+        val passes = if (clampedBlur >= 0.45f) 2 else 1
         val blurred =
             smoothOpticalBlur(
                 source = scaled,
-                radiusX = 8,
-                radiusY = 8,
-                passes = 2,
-                highlightBloom = 0.18f,
+                radiusX = blurRadius,
+                radiusY = blurRadius,
+                passes = passes,
+                highlightBloom = 0.06f + clampedLiquid * 0.24f,
             )
         if (scaled !== source && scaled !== blurred) {
             scaled.recycle()

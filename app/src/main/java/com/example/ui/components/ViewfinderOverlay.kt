@@ -66,8 +66,11 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.camera.ZoomControllerState
 import com.example.media.ColorGradingUtils
+import com.example.media.LivePhotoBuffer
 import com.example.media.PortraitBlurProcessor
 import com.example.model.AspectRatioOption
 import com.example.model.CameraMode
@@ -89,24 +92,84 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+
+internal data class AspectFrameBounds(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float
+        get() = (right - left).coerceAtLeast(0f)
+
+    val height: Float
+        get() = (bottom - top).coerceAtLeast(0f)
+}
+
+internal fun computeAspectFrameBounds(
+    containerWidth: Float,
+    containerHeight: Float,
+    aspectRatio: AspectRatioOption,
+): AspectFrameBounds {
+    if (containerWidth <= 0f || containerHeight <= 0f) {
+        return AspectFrameBounds(0f, 0f, containerWidth.coerceAtLeast(0f), containerHeight.coerceAtLeast(0f))
+    }
+    val isPortrait = containerHeight >= containerWidth
+    val targetWidthOverHeight =
+        if (isPortrait) aspectRatio.ratioPortrait
+        else 1f / aspectRatio.ratioPortrait
+    val containerRatio = containerWidth / containerHeight
+
+    val frameW: Float
+    val frameH: Float
+    if (containerRatio > targetWidthOverHeight) {
+        frameH = containerHeight
+        frameW = (frameH * targetWidthOverHeight).coerceAtMost(containerWidth)
+    } else {
+        frameW = containerWidth
+        frameH = (frameW / targetWidthOverHeight).coerceAtMost(containerHeight)
+    }
+
+    val left = ((containerWidth - frameW) * 0.5f).coerceAtLeast(0f)
+    val verticalBias =
+        when {
+            !isPortrait -> 0.5f
+            aspectRatio == AspectRatioOption.SQUARE -> 0.36f
+            aspectRatio == AspectRatioOption.FOUR_THREE -> 0.36f
+            else -> 0.44f
+        }
+    val top = ((containerHeight - frameH) * verticalBias).coerceIn(0f, (containerHeight - frameH).coerceAtLeast(0f))
+    return AspectFrameBounds(
+        left = left,
+        top = top,
+        right = (left + frameW).coerceAtMost(containerWidth),
+        bottom = (top + frameH).coerceAtMost(containerHeight),
+    )
+}
 
 @Composable
 fun ViewfinderStage(
     uiState: CameraUiState,
+    zoomStateFlow: StateFlow<ZoomControllerState>,
     onPreviewViewReady: (PreviewView) -> Unit,
     onGlassBackdropUpdated: (ImageBitmap?) -> Unit,
     onTapFocus: (x: Float, y: Float, width: Float, height: Float) -> Unit,
     onLongPressFocusLock: (x: Float, y: Float, width: Float, height: Float) -> Unit,
     onUnlockFocus: () -> Unit,
     onPinchZoom: (Float) -> Unit,
+    onPinchZoomStart: () -> Unit = {},
+    onPinchZoomEnd: () -> Unit = {},
+    livePhotoBuffer: LivePhotoBuffer? = null,
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
-    val currentZoom by rememberUpdatedState(uiState.zoomRatio)
-    val minZoom by rememberUpdatedState(uiState.capabilities.minZoomRatio)
-    val maxZoom by rememberUpdatedState(uiState.capabilities.maxZoomRatio)
+    val currentOnPinchZoom by rememberUpdatedState(onPinchZoom)
+    val currentOnPinchZoomStart by rememberUpdatedState(onPinchZoomStart)
+    val currentOnPinchZoomEnd by rememberUpdatedState(onPinchZoomEnd)
     val context = LocalContext.current
     val isLowRamDevice =
         remember(context) {
@@ -123,7 +186,12 @@ fun ViewfinderStage(
             !uiState.isZoomDialExpanded &&
             uiState.drawerSection != DrawerSection.NONE
 
-    LaunchedEffect(previewViewLocal, needsGlassBackdrop) {
+    LaunchedEffect(
+        previewViewLocal,
+        needsGlassBackdrop,
+        uiState.appSettings.glassBlurLevel,
+        uiState.appSettings.glassLiquidLevel,
+    ) {
         if (!needsGlassBackdrop) {
             return@LaunchedEffect
         }
@@ -134,7 +202,11 @@ fun ViewfinderStage(
                 val glassBlur =
                     withContext(Dispatchers.Default) {
                         try {
-                            PortraitBlurProcessor.createGlassBackdropBlur(frame)
+                            PortraitBlurProcessor.createGlassBackdropBlur(
+                                source = frame,
+                                blurLevel = uiState.appSettings.glassBlurLevel,
+                                liquidLevel = uiState.appSettings.glassLiquidLevel,
+                            )
                         } finally {
                             frame.recycle()
                         }
@@ -144,6 +216,32 @@ fun ViewfinderStage(
                 }
             }
             delay(380L)
+        }
+    }
+
+    val shouldFeedLivePhotoBuffer =
+        livePhotoBuffer != null &&
+            uiState.isLivePhotoEnabled &&
+            uiState.mode == CameraMode.PHOTO &&
+            !uiState.rawCaptureEnabled &&
+            !uiState.isCapturing &&
+            !uiState.isRecording &&
+            !uiState.isGalleryOpen &&
+            !uiState.isSettingsOpen &&
+            uiState.drawerSection == DrawerSection.NONE
+
+    LaunchedEffect(previewViewLocal, livePhotoBuffer, shouldFeedLivePhotoBuffer) {
+        if (!shouldFeedLivePhotoBuffer) return@LaunchedEffect
+        val pv = previewViewLocal ?: return@LaunchedEffect
+        val buffer = livePhotoBuffer ?: return@LaunchedEffect
+        while (isActive) {
+            val frame = runCatching { pv.bitmap }.getOrNull()
+            if (frame != null) {
+                withContext(Dispatchers.Default) {
+                    buffer.pushFrame(frame)
+                }
+            }
+            delay(LivePhotoBuffer.FRAME_INTERVAL_MS)
         }
     }
 
@@ -182,18 +280,32 @@ fun ViewfinderStage(
                 }
                 .pointerInput(Unit) {
                     awaitEachGesture {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            if (event.changes.size >= 2) {
-                                val zoomFactor = event.calculateZoom()
-                                if (abs(zoomFactor - 1f) > 0.004f) {
-                                    val next =
-                                        (currentZoom * zoomFactor).coerceIn(minZoom, maxZoom)
-                                    onPinchZoom(next)
-                                    event.changes.forEach { it.consume() }
+                        var pinchActive = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    if (!pinchActive) {
+                                        pinchActive = true
+                                        currentOnPinchZoomStart()
+                                    }
+                                    val zoomFactor = event.calculateZoom()
+                                    if (abs(zoomFactor - 1f) > 0.002f) {
+                                        val zs = zoomStateFlow.value
+                                        val minZ = zs.minZoomRatio.coerceAtLeast(0.5f)
+                                        val maxZ = zs.maxZoomRatio.coerceAtLeast(minZ)
+                                        val next = (zs.zoomRatio * zoomFactor).coerceIn(minZ, maxZ)
+                                        currentOnPinchZoom(next)
+                                        event.changes.forEach { it.consume() }
+                                    }
                                 }
+                                if (event.changes.all { !it.pressed }) break
                             }
-                            if (event.changes.all { !it.pressed }) break
+                        } finally {
+                            if (pinchActive) {
+                                currentOnPinchZoomEnd()
+                            }
                         }
                     }
                 }
@@ -216,15 +328,15 @@ fun ViewfinderStage(
                 )
             }
 
-        val isHorizonLockActive =
+        val isGyroActive =
             uiState.mode.isVideoMode &&
-                uiState.stabilizationMode == VideoStabilizationMode.HORIZON_LOCK
+                uiState.stabilizationMode == VideoStabilizationMode.GYRO
         val isSteadyActive =
             uiState.mode.isVideoMode &&
                 uiState.stabilizationMode == VideoStabilizationMode.STEADY
 
         val targetCounterRoll =
-            if (isHorizonLockActive && uiState.hasAccelerometer) -uiState.continuousRollDegrees
+            if (isGyroActive && uiState.hasAccelerometer) -uiState.continuousRollDegrees
             else 0f
         val animatedCounterRoll by
             animateFloatAsState(
@@ -236,7 +348,7 @@ fun ViewfinderStage(
             animateFloatAsState(
                 targetValue =
                     when {
-                        isHorizonLockActive -> 1.34f
+                        isGyroActive -> 1.34f
                         isSteadyActive -> 1.08f
                         else -> 1.0f
                     },
@@ -251,33 +363,16 @@ fun ViewfinderStage(
                 }
             }
 
-        AndroidView(
-            factory = { ctx ->
-                PreviewView(ctx).apply {
-                    layoutParams =
-                        ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                    previewViewLocal = this
-                    onPreviewViewReady(this)
-                }
+        ViewfinderPreviewStage(
+            zoomStateFlow = zoomStateFlow,
+            isFrontCamera = uiState.isFrontCamera,
+            lockCropScale = lockCropScale,
+            animatedCounterRoll = animatedCounterRoll,
+            hardwareFilterPaint = hardwareFilterPaint,
+            onPreviewViewReady = { pv ->
+                previewViewLocal = pv
+                onPreviewViewReady(pv)
             },
-            update = { pv ->
-                if (hardwareFilterPaint != null) {
-                    pv.setLayerType(View.LAYER_TYPE_HARDWARE, hardwareFilterPaint)
-                } else {
-                    pv.setLayerType(View.LAYER_TYPE_NONE, null)
-                }
-            },
-            modifier =
-                Modifier.fillMaxSize().graphicsLayer {
-                    rotationZ = animatedCounterRoll
-                    scaleX = lockCropScale
-                    scaleY = lockCropScale
-                },
         )
 
         // Cinematic Mode shallow-DOF optical vignette + subtle 2.39:1 scope framing hairlines
@@ -320,22 +415,72 @@ fun ViewfinderStage(
             }
         }
 
-        // Aspect Framing Guide when 1:1 Square is selected
-        if (uiState.effectiveAspectRatio == AspectRatioOption.SQUARE) {
+        // Smooth Animated Aspect Framing Matte (4:3, 16:9, 1:1) so switching aspect is always live & visible
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val targetBounds =
+                remember(containerW, containerH, uiState.effectiveAspectRatio) {
+                    computeAspectFrameBounds(
+                        containerWidth = containerW,
+                        containerHeight = containerH,
+                        aspectRatio = uiState.effectiveAspectRatio,
+                    )
+                }
+            val animSpec = spring<Float>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+            val animLeft by animateFloatAsState(targetBounds.left, animSpec, label = "aspectLeft")
+            val animTop by animateFloatAsState(targetBounds.top, animSpec, label = "aspectTop")
+            val animRight by animateFloatAsState(targetBounds.right, animSpec, label = "aspectRight")
+            val animBottom by animateFloatAsState(targetBounds.bottom, animSpec, label = "aspectBottom")
+
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val squareSide = size.width
-                val topY = ((size.height - squareSide) * 0.36f).coerceAtLeast(0f)
-                val bottomY = (topY + squareSide).coerceAtMost(size.height)
-                drawRect(
-                    color = Color.Black.copy(alpha = 0.36f),
-                    topLeft = Offset.Zero,
-                    size = androidx.compose.ui.geometry.Size(size.width, topY),
-                )
-                drawRect(
-                    color = Color.Black.copy(alpha = 0.36f),
-                    topLeft = Offset(0f, bottomY),
-                    size = androidx.compose.ui.geometry.Size(size.width, size.height - bottomY),
-                )
+                val matteColor = Color.Black.copy(alpha = 0.70f)
+                if (animTop > 1f) {
+                    drawRect(
+                        color = matteColor,
+                        topLeft = Offset.Zero,
+                        size = androidx.compose.ui.geometry.Size(size.width, animTop),
+                    )
+                }
+                if (animBottom < size.height - 1f) {
+                    drawRect(
+                        color = matteColor,
+                        topLeft = Offset(0f, animBottom),
+                        size = androidx.compose.ui.geometry.Size(size.width, size.height - animBottom),
+                    )
+                }
+                if (animLeft > 1f) {
+                    drawRect(
+                        color = matteColor,
+                        topLeft = Offset(0f, animTop),
+                        size = androidx.compose.ui.geometry.Size(animLeft, (animBottom - animTop).coerceAtLeast(0f)),
+                    )
+                }
+                if (animRight < size.width - 1f) {
+                    drawRect(
+                        color = matteColor,
+                        topLeft = Offset(animRight, animTop),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width - animRight,
+                            (animBottom - animTop).coerceAtLeast(0f),
+                        ),
+                    )
+                }
+
+                val hasMatte =
+                    animTop > 2f || animBottom < size.height - 2f || animLeft > 2f || animRight < size.width - 2f
+                if (hasMatte) {
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.22f),
+                        topLeft = Offset(animLeft, animTop),
+                        size =
+                            androidx.compose.ui.geometry.Size(
+                                (animRight - animLeft).coerceAtLeast(0f),
+                                (animBottom - animTop).coerceAtLeast(0f),
+                            ),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                    )
+                }
             }
         }
 
@@ -448,9 +593,9 @@ fun ViewfinderStage(
             }
         }
 
-        // Horizon Lock HUD Badge
+        // Gyro Stabilization Horizon HUD Badge
         if (uiState.mode.isVideoMode &&
-            uiState.stabilizationMode == VideoStabilizationMode.HORIZON_LOCK
+            uiState.stabilizationMode == VideoStabilizationMode.GYRO
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width / 2f
@@ -496,7 +641,7 @@ fun ViewfinderStage(
                     text =
                         String.format(
                             Locale.US,
-                            "HORIZON LOCK · %+.0f°",
+                            "GYRO STAB · %+.0f°",
                             uiState.continuousRollDegrees,
                         ),
                     style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
@@ -513,7 +658,7 @@ fun ViewfinderStage(
             !uiState.isRecording
         ) {
             val topPadding =
-                if (uiState.stabilizationMode == VideoStabilizationMode.HORIZON_LOCK) 124.dp
+                if (uiState.stabilizationMode == VideoStabilizationMode.GYRO) 124.dp
                 else 66.dp
             Text(
                 text =
@@ -536,9 +681,10 @@ fun ViewfinderStage(
             )
         }
 
-        // Compact Pro Manual Override Telemetry Pill (visible when Pro overrides are active and drawer closed)
+        // Compact Pro Manual Override Telemetry Pill (visible only in PRO mode when drawer closed)
         val manual = uiState.manualControls
-        if (manual.hasAnyManualOverride &&
+        if (uiState.mode == CameraMode.PRO &&
+            manual.hasAnyManualOverride &&
             uiState.drawerSection == DrawerSection.NONE &&
             !uiState.isRecording
         ) {
@@ -574,7 +720,7 @@ fun ViewfinderStage(
                     .padding(
                         top =
                             if (uiState.mode.isVideoMode &&
-                                uiState.stabilizationMode == VideoStabilizationMode.HORIZON_LOCK
+                                uiState.stabilizationMode == VideoStabilizationMode.GYRO
                             ) {
                                 126.dp
                             } else {
@@ -617,7 +763,7 @@ fun ViewfinderStage(
         }
 
         // Focus Reticle
-        if (!manual.isManualFocus) {
+        if (!(uiState.mode == CameraMode.PRO && manual.isManualFocus)) {
             val activeFocus = uiState.focusPoint
             if (activeFocus != null) {
                 FocusReticleOverlay(
@@ -735,6 +881,93 @@ private fun FocusReticleOverlay(
 
             drawLine(bracketColor, Offset(o + len - corner, o + len), Offset(o + len, o + len), stroke, StrokeCap.Round)
             drawLine(bracketColor, Offset(o + len, o + len - corner), Offset(o + len, o + len), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun ViewfinderPreviewStage(
+    zoomStateFlow: StateFlow<ZoomControllerState>,
+    isFrontCamera: Boolean,
+    lockCropScale: Float,
+    animatedCounterRoll: Float,
+    hardwareFilterPaint: Paint?,
+    onPreviewViewReady: (PreviewView) -> Unit,
+) {
+    val zoomStateHolder = zoomStateFlow.collectAsStateWithLifecycle()
+    val animatedLeadBridge = remember { Animatable(1f) }
+
+    LaunchedEffect(zoomStateFlow) {
+        zoomStateFlow.collectLatest { zs ->
+            val hwGap =
+                if (zs.isInteracting || zs.isAnimating) {
+                    val confirmed = zs.confirmedHardwareZoomRatio.coerceAtLeast(0.4f)
+                    val target = zs.targetHardwareZoomRatio.coerceAtLeast(0.4f)
+                    (target / confirmed).coerceIn(1f, 1.07f)
+                } else {
+                    1f
+                }
+            val speedLead = 1f + (zs.zoomVelocity * 0.009f).coerceIn(-0.018f, 0.018f)
+            val desired = (hwGap * speedLead).coerceIn(0.985f, 1.075f)
+            animatedLeadBridge.animateTo(
+                targetValue = desired,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
+            )
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PreviewView(ctx).apply {
+                layoutParams =
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+                onPreviewViewReady(this)
+            }
+        },
+        update = { pv ->
+            if (hardwareFilterPaint != null) {
+                pv.setLayerType(View.LAYER_TYPE_HARDWARE, hardwareFilterPaint)
+            } else {
+                pv.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
+        },
+        modifier =
+            Modifier.fillMaxSize().graphicsLayer {
+                val zs = zoomStateHolder.value
+                val digitalExtensionScale =
+                    if (!isFrontCamera && zs.zoomRatio > zs.hardwareMaxZoomRatio) {
+                        (zs.zoomRatio / zs.hardwareMaxZoomRatio).coerceIn(1f, 6f)
+                    } else {
+                        1f
+                    }
+                val totalScale = lockCropScale * digitalExtensionScale * animatedLeadBridge.value
+                rotationZ = animatedCounterRoll
+                scaleX = totalScale
+                scaleY = totalScale
+            },
+    )
+
+    // Draw-phase only GPU Fluid Motion Zoom edge vignette during fast zoom sweeps
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val zs = zoomStateHolder.value
+        val zoomSpeedNorm = (abs(zs.zoomVelocity) / 4.2f).coerceIn(0f, 1f)
+        val motionVignetteAlpha = (zoomSpeedNorm * 0.22f).coerceIn(0f, 0.22f)
+        if (motionVignetteAlpha > 0.01f) {
+            drawRect(
+                brush =
+                    Brush.radialGradient(
+                        0.0f to Color.Transparent,
+                        0.62f to Color.Transparent,
+                        1.0f to Color.Black.copy(alpha = motionVignetteAlpha),
+                        center = center,
+                        radius = size.maxDimension * 0.68f,
+                    )
+            )
         }
     }
 }

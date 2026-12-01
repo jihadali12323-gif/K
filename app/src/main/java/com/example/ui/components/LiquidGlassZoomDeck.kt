@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -18,6 +19,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +28,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,12 +59,15 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -94,10 +102,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.camera.ZoomControllerState
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
+import com.example.model.DrawerSection
+import com.example.model.TimerDuration
 import com.example.model.WhiteBalanceMode
 import com.example.ui.formatShutterLabel
 import com.example.ui.theme.CameraBlack
@@ -109,12 +121,16 @@ import com.example.ui.theme.LocalAccentColor
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
-private const val DEGREES_PER_OCTAVE = 15.8f
+private const val DEGREES_PER_OCTAVE = 22.0f
 private val ZOOM_WHEEL_SAGITTA = 56.dp
 
 data class ZoomWheelTick(
@@ -164,6 +180,7 @@ private enum class QuickProTab(val label: String) {
 @Composable
 fun LiquidGlassZoomDeck(
     uiState: CameraUiState,
+    zoomStateFlow: StateFlow<ZoomControllerState>,
     onZoomDragDelta: (Float, Float) -> Float,
     onZoomFling: (Float, Float) -> Unit,
     onZoomPresetSelected: (Float) -> Unit,
@@ -183,6 +200,7 @@ fun LiquidGlassZoomDeck(
     onToggleRawCapture: () -> Unit,
     onResetAllManual: () -> Unit,
     onCinematicApertureChange: (Float) -> Unit,
+    onQuickMenuToggle: () -> Unit,
     onShutterClick: () -> Unit,
     onFlipCamera: () -> Unit,
     onOpenGallery: () -> Unit,
@@ -191,11 +209,9 @@ fun LiquidGlassZoomDeck(
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
-    val density = LocalDensity.current
     val minZ = uiState.capabilities.minZoomRatio.coerceAtLeast(0.5f)
     val maxZ = uiState.capabilities.maxZoomRatio.coerceAtLeast(minZ + 0.5f)
     var headerHeightPx by remember { mutableIntStateOf(0) }
-    var wheelWidthPx by remember { mutableIntStateOf(0) }
 
     var flipRotationTarget by remember { mutableFloatStateOf(0f) }
     val flipIconRotation by
@@ -219,29 +235,16 @@ fun LiquidGlassZoomDeck(
             label = "domeAlpha",
         )
 
-    // Exact arc tangent pixels per octave -> ticks track finger 1:1 along the curved wheel
-    val pixelsPerOctave =
-        remember(density, wheelWidthPx) {
-            val effectiveW =
-                if (wheelWidthPx > 0) wheelWidthPx.toFloat()
-                else with(density) { 400.dp.toPx() }
-            val halfW = effectiveW / 2f
-            val s = with(density) { ZOOM_WHEEL_SAGITTA.toPx() }
-            val radius = (halfW * halfW + s * s) / (2f * s)
-            (radius * Math.toRadians(DEGREES_PER_OCTAVE.toDouble())).toFloat().coerceIn(78f, 240f)
-        }
-
-    val handleZoomDragDelta: (Float) -> Unit = { dragAmount ->
-        onZoomDragDelta(dragAmount, pixelsPerOctave)
-    }
-
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Dedicated Cinematic Mode Depth & Rack Focus Strip above the Zoom Deck
         AnimatedVisibility(
-            visible = uiState.mode == CameraMode.CINEMATIC && !uiState.isRecording,
+            visible =
+                uiState.mode == CameraMode.CINEMATIC &&
+                    !uiState.isRecording &&
+                    uiState.drawerSection == DrawerSection.NONE,
             enter =
                 expandVertically(
                     animationSpec =
@@ -270,7 +273,10 @@ fun LiquidGlassZoomDeck(
 
         // Dedicated Pro Mode Quick Controls Strip positioned cleanly above the Zoom Deck
         AnimatedVisibility(
-            visible = uiState.mode == CameraMode.PRO && !uiState.isRecording,
+            visible =
+                uiState.mode == CameraMode.PRO &&
+                    !uiState.isRecording &&
+                    uiState.drawerSection == DrawerSection.NONE,
             enter =
                 expandVertically(
                     animationSpec =
@@ -397,120 +403,28 @@ fun LiquidGlassZoomDeck(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Unified horizontal drag + fling surface across compact pill and curved arc wheel
-                Column(
-                    modifier =
-                        Modifier.fillMaxWidth().pointerInput(minZ, maxZ, pixelsPerOctave) {
-                            val velocityTracker = VelocityTracker()
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    velocityTracker.resetTracking()
-                                    onZoomDragStart()
-                                },
-                                onDragEnd = {
-                                    val vx = velocityTracker.calculateVelocity().x
-                                    onZoomDragEnd()
-                                    if (abs(vx) >= 140f) {
-                                        onZoomFling(vx, pixelsPerOctave)
-                                    }
-                                },
-                                onDragCancel = {
-                                    velocityTracker.resetTracking()
-                                    onZoomDragEnd()
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    velocityTracker.addPosition(
-                                        change.uptimeMillis,
-                                        change.position,
-                                    )
-                                    change.consume()
-                                    handleZoomDragDelta(dragAmount)
-                                },
-                            )
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AnimatedContent(targetState = isExpanded, label = "zoomHeaderSwitch") {
-                            expanded ->
-                            if (expanded) {
-                                Box(
-                                    modifier =
-                                        Modifier.clip(RoundedCornerShape(14.dp))
-                                            .clickable { onToggleDial(false) }
-                                            .padding(horizontal = 14.dp, vertical = 2.dp)
-                                            .testTag("zoom_apex_readout"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${formatZoomLabel(uiState.zoomRatio)}x",
-                                        style =
-                                            MaterialTheme.typography.titleMedium.copy(
-                                                shadow = LiquidTextShadow
-                                            ),
-                                        fontSize = 19.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = accent,
-                                    )
-                                }
-                            } else {
-                                CompactLiquidZoomPill(
-                                    uiState = uiState,
-                                    onZoomPresetSelected = onZoomPresetSelected,
-                                    onExpandFromActive = { onToggleDial(true) },
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(if (isExpanded) 4.dp else 10.dp))
-
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter =
-                            expandVertically(
-                                expandFrom = Alignment.Top,
-                                animationSpec =
-                                    spring(
-                                        dampingRatio = 0.88f,
-                                        stiffness = Spring.StiffnessMediumLow,
-                                    ),
-                            ) + fadeIn(tween(150)),
-                        exit =
-                            shrinkVertically(
-                                shrinkTowards = Alignment.Top,
-                                animationSpec =
-                                    spring(
-                                        dampingRatio = 0.90f,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                            ) + fadeOut(tween(120)),
-                    ) {
-                        CurvedZoomArcSlider(
-                            zoomRatio = uiState.zoomRatio,
-                            minZoom = minZ,
-                            maxZoom = maxZ,
-                            onTapZoomRatio = { targetRatio ->
-                                onWheelTouch()
-                                onZoomPresetSelected(targetRatio)
-                            },
-                            modifier =
-                                Modifier.fillMaxWidth()
-                                    .height(88.dp)
-                                    .onSizeChanged { wheelWidthPx = it.width },
-                        )
-                    }
-                }
+                ZoomControlDeckSection(
+                    zoomStateFlow = zoomStateFlow,
+                    zoomStops = uiState.zoomStops,
+                    isExpanded = isExpanded,
+                    minZ = minZ,
+                    maxZ = maxZ,
+                    onHeaderHeightChanged = { headerHeightPx = it },
+                    onZoomDragDelta = onZoomDragDelta,
+                    onZoomFling = onZoomFling,
+                    onZoomPresetSelected = onZoomPresetSelected,
+                    onZoomDragStart = onZoomDragStart,
+                    onZoomDragEnd = onZoomDragEnd,
+                    onWheelTouch = onWheelTouch,
+                    onToggleDial = onToggleDial,
+                )
 
                 // Centered Liquid Glass Shutter Button (above Mode Row)
                 Column(
                     modifier =
                         Modifier.fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(bottom = 12.dp),
+                            .padding(bottom = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
@@ -520,6 +434,7 @@ fun LiquidGlassZoomDeck(
                         if (uiState.isRecording) {
                             Box(modifier = Modifier.align(Alignment.CenterStart)) {
                                 LiquidGlassCircleButton(
+                                    sizeDp = 42.dp,
                                     onClick = onTogglePauseRecording,
                                     testTag = "pause_recording_button",
                                 ) {
@@ -529,7 +444,7 @@ fun LiquidGlassZoomDeck(
                                             else Icons.Rounded.Pause,
                                         contentDescription = stringResource(R.string.cd_video_pause),
                                         tint = CameraTextPrimary,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(22.dp),
                                     )
                                 }
                             }
@@ -547,105 +462,172 @@ fun LiquidGlassZoomDeck(
                             Box(
                                 modifier =
                                     Modifier.align(Alignment.CenterEnd)
-                                        .minimumInteractiveComponentSize()
                                         .size(48.dp)
-                                        .liquidGlassSurface(
-                                            shape = CircleShape,
-                                            cornerRadius = 24.dp,
-                                            borderWidth = 1.4.dp,
-                                            tintColor = Color(0x34FFFFFF),
-                                        )
                                         .liquidPressClickable(onClick = onCaptureVideoSnapshot)
                                         .testTag("video_snapshot_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
                                     modifier =
-                                        Modifier.size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                Brush.radialGradient(
-                                                    0.0f to Color(0xF5FFFFFF),
-                                                    0.7f to Color(0xD8EEF3FA),
-                                                    1.0f to Color(0xB8DCE4F0),
+                                        Modifier.size(42.dp)
+                                            .liquidGlassSurface(
+                                                shape = CircleShape,
+                                                cornerRadius = 21.dp,
+                                                borderWidth = 1.4.dp,
+                                                tintColor = Color(0x34FFFFFF),
+                                            ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier =
+                                            Modifier.size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.radialGradient(
+                                                        0.0f to Color(0xF5FFFFFF),
+                                                        0.7f to Color(0xD8EEF3FA),
+                                                        1.0f to Color(0xB8DCE4F0),
+                                                    )
                                                 )
+                                    )
+                                }
+                            }
+                        } else {
+                            val menuOpen = uiState.drawerSection == DrawerSection.PRO_CONTROLS
+                            val menuHasActive =
+                                uiState.manualControls.hasAnyManualOverride ||
+                                    uiState.rawCaptureEnabled ||
+                                    uiState.timerDuration != TimerDuration.OFF ||
+                                    uiState.exposureIndex != 0
+                            val menuCd = stringResource(R.string.cd_settings_toggle)
+                            Box(
+                                modifier =
+                                    Modifier.align(Alignment.CenterEnd)
+                                        .size(48.dp)
+                                        .liquidPressClickable(
+                                            onClickLabel = menuCd,
+                                            onClick = onQuickMenuToggle,
+                                        )
+                                        .semantics { contentDescription = menuCd }
+                                        .testTag("pro_drawer_toggle"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier.size(44.dp)
+                                            .liquidGlassSurface(
+                                                shape = CircleShape,
+                                                cornerRadius = 22.dp,
+                                                borderWidth = 1.15.dp,
+                                                tintColor =
+                                                    if (menuOpen) accent.copy(alpha = 0.24f)
+                                                    else Color(0x34FFFFFF),
                                             )
-                                )
+                                            .then(
+                                                if (menuOpen) {
+                                                    Modifier.border(
+                                                        1.2.dp,
+                                                        accent.copy(alpha = 0.78f),
+                                                        CircleShape,
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SixDotGridGlyph(
+                                        color =
+                                            if (menuOpen) accent
+                                            else if (menuHasActive) accent.copy(alpha = 0.90f)
+                                            else CameraTextPrimary
+                                    )
+                                }
                             }
                         }
                     }
 
                     if (!uiState.isRecording) {
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                        // Bottom Row: [ Gallery ]  [ Sliding Liquid Mode Pill ]  [ Flip Camera ]
+                        // Bottom Row: [ Gallery ]  [ Compact Sliding Single-Mode Pill ]  [ Flip Camera ]
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             val latest = uiState.capturedItems.firstOrNull()
                             Box(
                                 modifier =
-                                    Modifier.minimumInteractiveComponentSize()
-                                        .size(46.dp)
-                                        .liquidGlassSurface(
-                                            shape = CircleShape,
-                                            cornerRadius = 23.dp,
-                                        )
+                                    Modifier.size(48.dp)
                                         .liquidPressClickable(onClick = onOpenGallery)
                                         .testTag("gallery_thumbnail_button"),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (latest != null) {
-                                    AsyncImage(
-                                        model = latest.uri,
-                                        contentDescription =
-                                            stringResource(R.string.cd_gallery_preview),
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                                    )
-                                    if (latest.isVideo) {
-                                        Box(
-                                            modifier =
-                                                Modifier.align(Alignment.BottomEnd)
-                                                    .padding(3.dp)
-                                                    .size(16.dp)
-                                                    .clip(CircleShape)
-                                                    .background(CameraBlack.copy(alpha = 0.65f)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Videocam,
-                                                contentDescription = null,
-                                                tint = CameraTextPrimary,
-                                                modifier = Modifier.size(10.dp),
-                                            )
+                                Box(
+                                    modifier =
+                                        Modifier.size(42.dp)
+                                            .liquidGlassSurface(
+                                                shape = CircleShape,
+                                                cornerRadius = 21.dp,
+                                            ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (latest != null) {
+                                        AsyncImage(
+                                            model = latest.uri,
+                                            contentDescription =
+                                                stringResource(R.string.cd_gallery_preview),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                        )
+                                        if (latest.isVideo) {
+                                            Box(
+                                                modifier =
+                                                    Modifier.align(Alignment.BottomEnd)
+                                                        .padding(3.dp)
+                                                        .size(15.dp)
+                                                        .clip(CircleShape)
+                                                        .background(CameraBlack.copy(alpha = 0.65f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Videocam,
+                                                    contentDescription = null,
+                                                    tint = CameraTextPrimary,
+                                                    modifier = Modifier.size(9.dp),
+                                                )
+                                            }
                                         }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PhotoLibrary,
+                                            contentDescription =
+                                                stringResource(R.string.cd_gallery_preview),
+                                            tint = CameraTextPrimary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
                                     }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PhotoLibrary,
-                                        contentDescription =
-                                            stringResource(R.string.cd_gallery_preview),
-                                        tint = CameraTextPrimary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
                                 }
                             }
 
-                            LiquidModeCarousel(
-                                selectedMode = uiState.mode,
-                                onSelectMode = onSelectMode,
+                            Box(
                                 modifier = Modifier.weight(1f),
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                LiquidModeCarousel(
+                                    selectedMode = uiState.mode,
+                                    onSelectMode = onSelectMode,
+                                    modifier = Modifier.width(128.dp),
+                                )
+                            }
 
                             val canFlip =
                                 uiState.capabilities.hasFrontCamera &&
                                     uiState.capabilities.hasBackCamera
                             LiquidGlassCircleButton(
                                 enabled = canFlip,
-                                sizeDp = 46.dp,
+                                sizeDp = 42.dp,
                                 onClick = {
                                     flipRotationTarget += 180f
                                     onFlipCamera()
@@ -658,7 +640,7 @@ fun LiquidGlassZoomDeck(
                                     tint =
                                         if (canFlip) CameraTextPrimary
                                         else CameraTextPrimary.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(23.dp).rotate(flipIconRotation),
+                                    modifier = Modifier.size(21.dp).rotate(flipIconRotation),
                                 )
                             }
                         }
@@ -1200,31 +1182,223 @@ private fun LiquidGlassCircleButton(
     onClick: () -> Unit,
     testTag: String,
     enabled: Boolean = true,
-    sizeDp: Dp = 48.dp,
+    sizeDp: Dp = 42.dp,
     content: @Composable () -> Unit,
 ) {
+    val touchSize = if (sizeDp < 48.dp) 48.dp else sizeDp
     Box(
         modifier =
-            Modifier.minimumInteractiveComponentSize()
-                .size(sizeDp)
-                .liquidGlassSurface(shape = CircleShape, cornerRadius = sizeDp / 2)
+            Modifier.size(touchSize)
                 .liquidPressClickable(enabled = enabled, onClick = onClick)
                 .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        Box(
+            modifier =
+                Modifier.size(sizeDp)
+                    .liquidGlassSurface(shape = CircleShape, cornerRadius = sizeDp / 2),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ZoomControlDeckSection(
+    zoomStateFlow: StateFlow<ZoomControllerState>,
+    zoomStops: List<Float>,
+    isExpanded: Boolean,
+    minZ: Float,
+    maxZ: Float,
+    onHeaderHeightChanged: (Int) -> Unit,
+    onZoomDragDelta: (Float, Float) -> Float,
+    onZoomFling: (Float, Float) -> Unit,
+    onZoomPresetSelected: (Float) -> Unit,
+    onZoomDragStart: () -> Unit,
+    onZoomDragEnd: () -> Unit,
+    onWheelTouch: () -> Unit,
+    onToggleDial: (Boolean) -> Unit,
+) {
+    val accent = LocalAccentColor.current
+    val density = LocalDensity.current
+    var wheelWidthPx by remember { mutableIntStateOf(0) }
+    val zoomStateHolder = zoomStateFlow.collectAsStateWithLifecycle()
+
+    val pixelsPerOctave =
+        remember(density, wheelWidthPx) {
+            val effectiveW =
+                if (wheelWidthPx > 0) wheelWidthPx.toFloat()
+                else with(density) { 400.dp.toPx() }
+            val halfW = effectiveW / 2f
+            val s = with(density) { ZOOM_WHEEL_SAGITTA.toPx() }
+            val radius = (halfW * halfW + s * s) / (2f * s)
+            val minPx = with(density) { 88.dp.toPx() }
+            val maxPx = with(density) { 142.dp.toPx() }
+            (radius * Math.toRadians(DEGREES_PER_OCTAVE.toDouble())).toFloat().coerceIn(minPx, maxPx)
+        }
+
+    val currentPixelsPerOctave by rememberUpdatedState(pixelsPerOctave)
+    val currentOnZoomDragStart by rememberUpdatedState(onZoomDragStart)
+    val currentOnZoomDragDelta by rememberUpdatedState(onZoomDragDelta)
+    val currentOnZoomDragEnd by rememberUpdatedState(onZoomDragEnd)
+    val currentOnZoomFling by rememberUpdatedState(onZoomFling)
+
+    // Unified low-slop horizontal drag + momentum fling surface across compact pill and curved arc wheel.
+    // Keyed on Unit so mid-drag size expansion or 120Hz zoom updates never cancel the active gesture.
+    Column(
+        modifier =
+            Modifier.fillMaxWidth().pointerInput(Unit) {
+                val velocityTracker = VelocityTracker()
+                val dragThresholdPx = 4.5.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    velocityTracker.resetTracking()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var dragStarted = false
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var activePointerId = down.id
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change =
+                                event.changes.firstOrNull { it.id == activePointerId }
+                                    ?: event.changes.firstOrNull { it.pressed }
+                                    ?: break
+                            activePointerId = change.id
+                            if (!change.pressed) {
+                                break
+                            }
+                            val delta = change.positionChange()
+                            if (!dragStarted) {
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (abs(totalDx) >= dragThresholdPx &&
+                                    abs(totalDx) >= abs(totalDy) * 0.85f
+                                ) {
+                                    dragStarted = true
+                                    velocityTracker.resetTracking()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    currentOnZoomDragStart()
+                                    change.consume()
+                                    currentOnZoomDragDelta(totalDx, currentPixelsPerOctave)
+                                }
+                            } else if (abs(delta.x) > 0.01f) {
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                change.consume()
+                                currentOnZoomDragDelta(delta.x, currentPixelsPerOctave)
+                            }
+                        }
+                    } finally {
+                        if (dragStarted) {
+                            val vx = velocityTracker.calculateVelocity().x
+                            currentOnZoomDragEnd()
+                            if (abs(vx) >= 95f) {
+                                currentOnZoomFling(vx, currentPixelsPerOctave)
+                            }
+                        }
+                    }
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier.onSizeChanged { onHeaderHeightChanged(it.height) },
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(targetState = isExpanded, label = "zoomHeaderSwitch") { expanded ->
+                if (expanded) {
+                    ZoomApexReadout(
+                        zoomStateHolder = zoomStateHolder,
+                        accent = accent,
+                        onCollapse = { onToggleDial(false) },
+                    )
+                } else {
+                    CompactLiquidZoomPill(
+                        zoomStateHolder = zoomStateHolder,
+                        stops = zoomStops,
+                        onZoomPresetSelected = onZoomPresetSelected,
+                        onExpandFromActive = { onToggleDial(true) },
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(if (isExpanded) 4.dp else 10.dp))
+
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter =
+                expandVertically(
+                    expandFrom = Alignment.Top,
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.88f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                ) + fadeIn(tween(150)),
+            exit =
+                shrinkVertically(
+                    shrinkTowards = Alignment.Top,
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.90f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                ) + fadeOut(tween(120)),
+        ) {
+            CurvedZoomArcSlider(
+                zoomStateHolder = zoomStateHolder,
+                minZoom = minZ,
+                maxZoom = maxZ,
+                onTapZoomRatio = { targetRatio ->
+                    onWheelTouch()
+                    onZoomPresetSelected(targetRatio)
+                },
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .height(88.dp)
+                        .onSizeChanged { wheelWidthPx = it.width },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomApexReadout(
+    zoomStateHolder: State<ZoomControllerState>,
+    accent: Color,
+    onCollapse: () -> Unit,
+) {
+    Box(
+        modifier =
+            Modifier.clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onCollapse)
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .testTag("zoom_apex_readout"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "${formatZoomLabel(zoomStateHolder.value.zoomRatio)}x",
+            style = MaterialTheme.typography.titleMedium.copy(shadow = LiquidTextShadow),
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+        )
     }
 }
 
 @Composable
 private fun CompactLiquidZoomPill(
-    uiState: CameraUiState,
+    zoomStateHolder: State<ZoomControllerState>,
+    stops: List<Float>,
     onZoomPresetSelected: (Float) -> Unit,
     onExpandFromActive: () -> Unit,
 ) {
     val accent = LocalAccentColor.current
-    val stops = uiState.zoomStops
-    val closestStop = stops.minByOrNull { abs(it - uiState.zoomRatio) } ?: 1f
+    val zoomRatio = zoomStateHolder.value.zoomRatio
 
     Row(
         modifier =
@@ -1232,22 +1406,33 @@ private fun CompactLiquidZoomPill(
                     shape = RoundedCornerShape(22.dp),
                     cornerRadius = 22.dp,
                 )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onExpandFromActive,
+                )
                 .padding(horizontal = 6.dp, vertical = 4.dp)
                 .testTag("zoom_lens_bar"),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         stops.forEachIndexed { idx, stop ->
-            val isSelected = abs(stop - closestStop) < 0.01f
+            val isSelected =
+                stops.size == 1 ||
+                    if (stop < 1f) {
+                        zoomRatio <= 0.72f
+                    } else {
+                        abs(zoomRatio - stop) <= (stop * 0.14f).coerceAtLeast(0.25f)
+                    }
             val pillScale by
                 animateFloatAsState(
-                    targetValue = if (isSelected) 1.05f else 0.94f,
+                    targetValue = if (isSelected) 1.05f else 0.96f,
                     animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
                     label = "compactZoomScale",
                 )
             val label =
-                if (isSelected) "${formatZoomLabel(uiState.zoomRatio)}x"
-                else formatZoomLabel(stop)
+                if (isSelected) "${formatZoomLabel(zoomRatio)}x"
+                else "${formatZoomLabel(stop)}x"
 
             Box(
                 modifier =
@@ -1272,7 +1457,7 @@ private fun CompactLiquidZoomPill(
                         .liquidPressClickable {
                             if (isSelected) onExpandFromActive() else onZoomPresetSelected(stop)
                         }
-                        .padding(horizontal = if (isSelected) 11.dp else 9.dp)
+                        .padding(horizontal = if (isSelected) 12.dp else 10.dp)
                         .testTag("zoom_stop_${formatZoomLabel(stop)}"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1304,7 +1489,7 @@ private data class ZoomArcLabel(
 
 @Composable
 private fun CurvedZoomArcSlider(
-    zoomRatio: Float,
+    zoomStateHolder: State<ZoomControllerState>,
     minZoom: Float,
     maxZoom: Float,
     onTapZoomRatio: (Float) -> Unit,
@@ -1339,12 +1524,15 @@ private fun CurvedZoomArcSlider(
     val arcLabels =
         remember(minZoom, maxZoom) {
             buildList {
-                if (minZoom <= 0.7f) {
+                if (minZoom <= 0.72f) {
                     add(ZoomArcLabel(0.5f, "0.5", "13 mm"))
                 }
                 add(ZoomArcLabel(1f, "1", "26 mm"))
                 if (maxZoom >= 2f) {
                     add(ZoomArcLabel(2f, "2", "52 mm"))
+                }
+                if (maxZoom >= 5f) {
+                    add(ZoomArcLabel(5f, "5", "120 mm"))
                 }
                 when {
                     maxZoom >= 10f -> {
@@ -1352,18 +1540,23 @@ private fun CurvedZoomArcSlider(
                         if (maxZoom >= 15f) add(ZoomArcLabel(15f, "15", null))
                         if (maxZoom >= 20f) add(ZoomArcLabel(20f, "20", null))
                     }
-                    maxZoom > 2.3f -> {
+                    maxZoom > 2.3f && maxZoom < 4.9f -> {
                         add(ZoomArcLabel(maxZoom, formatZoomLabel(maxZoom), null))
                     }
                 }
             }
         }
 
+    val currentMinZoom by rememberUpdatedState(minZoom)
+    val currentMaxZoom by rememberUpdatedState(maxZoom)
+    val currentArcLabels by rememberUpdatedState(arcLabels)
+    val currentOnTapZoomRatio by rememberUpdatedState(onTapZoomRatio)
+
     Box(
         modifier =
             modifier
                 .semantics { contentDescription = wheelCd }
-                .pointerInput(zoomRatio, minZoom, maxZoom, arcLabels) {
+                .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val sagitta = ZOOM_WHEEL_SAGITTA.toPx()
@@ -1375,12 +1568,16 @@ private fun CurvedZoomArcSlider(
                             Math.toDegrees(
                                 atan2((offset.x - cx).toDouble(), (cy - offset.y).toDouble())
                             ).toFloat()
-                        val curOctave = ln(zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
+                        val liveZoom = zoomStateHolder.value.zoomRatio
+                        val minZ = currentMinZoom
+                        val maxZ = currentMaxZoom
+                        val labels = currentArcLabels
+                        val curOctave = ln(liveZoom.coerceAtLeast(0.1f)) / ln(2f)
                         val tappedOctave = curOctave + (tapAngleDeg / DEGREES_PER_OCTAVE)
-                        val tappedRatio = exp(tappedOctave * ln(2f)).coerceIn(minZoom, maxZoom)
+                        val tappedRatio = exp(tappedOctave * ln(2f)).coerceIn(minZ, maxZ)
 
                         val nearestLabel =
-                            arcLabels.minByOrNull { label ->
+                            labels.minByOrNull { label ->
                                 val labelOct = ln(label.ratio) / ln(2f)
                                 val labelAngle = (labelOct - curOctave) * DEGREES_PER_OCTAVE
                                 abs(labelAngle - tapAngleDeg)
@@ -1394,7 +1591,7 @@ private fun CurvedZoomArcSlider(
                             } else {
                                 tappedRatio
                             }
-                        onTapZoomRatio(target)
+                        currentOnTapZoomRatio(target)
                     }
                 }
                 .testTag("zoom_curved_wheel")
@@ -1411,7 +1608,7 @@ private fun CurvedZoomArcSlider(
                     1.5f)
                     .coerceAtLeast(18f)
 
-            val currentOctave = ln(zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
+            val currentOctave = ln(zoomStateHolder.value.zoomRatio.coerceAtLeast(0.1f)) / ln(2f)
 
             ticks.forEach { tick ->
                 val tickOctave = ln(tick.ratio) / ln(2f)
@@ -1483,63 +1680,136 @@ private fun LiquidModeCarousel(
     modifier: Modifier = Modifier,
 ) {
     val accent = LocalAccentColor.current
-    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val modes = CameraMode.entries
     val selectedIdx = selectedMode.ordinal.coerceIn(0, modes.lastIndex)
 
-    val tabOffsetsPx = remember { mutableStateListOf(*Array(modes.size) { 0 }) }
-    val tabWidthsPx = remember { mutableStateListOf(*Array(modes.size) { 0 }) }
-
-    val targetOffsetPx = tabOffsetsPx[selectedIdx]
-    val targetWidthPx = tabWidthsPx[selectedIdx]
-
-    val animatedOffsetPx by
-        animateFloatAsState(
-            targetValue = targetOffsetPx.toFloat(),
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-            label = "modePillSlideX",
-        )
-    val animatedWidthPx by
-        animateFloatAsState(
-            targetValue = targetWidthPx.toFloat(),
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
-            label = "modePillWidth",
-        )
-
-    Box(
+    // Compact single-slot pill: shows 1 active mode centered (PHOTO default);
+    // sliding horizontally scrolls smoothly & auto-selects the arrived mode,
+    // and tapping left/right chevrons steps to adjacent modes.
+    BoxWithConstraints(
         modifier =
             modifier
-                .height(38.dp)
+                .height(36.dp)
                 .liquidGlassSurface(
-                    shape = RoundedCornerShape(20.dp),
-                    cornerRadius = 20.dp,
+                    shape = RoundedCornerShape(18.dp),
+                    cornerRadius = 18.dp,
                 )
-                .pointerInput(selectedIdx) {
-                    var totalDx = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { totalDx = 0f },
-                        onHorizontalDrag = { _, dragAmount -> totalDx += dragAmount },
-                        onDragEnd = {
-                            if (totalDx < -28f && selectedIdx < modes.lastIndex) {
-                                onSelectMode(modes[selectedIdx + 1])
-                            } else if (totalDx > 28f && selectedIdx > 0) {
-                                onSelectMode(modes[selectedIdx - 1])
-                            }
-                        },
-                    )
-                }
-                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .padding(horizontal = 3.dp, vertical = 3.dp)
                 .testTag("camera_mode_carousel"),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
-        // Sliding Liquid Glass highlight pill behind the active mode
-        if (animatedWidthPx > 4f) {
-            val widthDp = with(density) { animatedWidthPx.toDp() }
+        val slotWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val maxScrollPx = modes.lastIndex.toFloat() * slotWidthPx
+
+        val scrollAnim = remember { Animatable(selectedIdx * slotWidthPx) }
+        var lastSlotWidthPx by remember { mutableFloatStateOf(0f) }
+        var isDragging by remember { mutableStateOf(false) }
+
+        val currentSlotWidthPx by rememberUpdatedState(slotWidthPx)
+        val currentSelectedIdx by rememberUpdatedState(selectedIdx)
+        val currentSelectedMode by rememberUpdatedState(selectedMode)
+        val currentOnSelectMode by rememberUpdatedState(onSelectMode)
+
+        LaunchedEffect(selectedIdx, slotWidthPx, isDragging) {
+            if (isDragging) return@LaunchedEffect
+            val targetPx = (selectedIdx * slotWidthPx).coerceIn(0f, maxScrollPx)
+            if (lastSlotWidthPx <= 0f || abs(lastSlotWidthPx - slotWidthPx) > 1f) {
+                lastSlotWidthPx = slotWidthPx
+                scrollAnim.snapTo(targetPx)
+            } else {
+                scrollAnim.animateTo(
+                    targetValue = targetPx,
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                )
+            }
+        }
+
+        val settleAndAutoSelect: (Float) -> Unit = { netDrag ->
+            val sw = currentSlotWidthPx.coerceAtLeast(1f)
+            val limit = modes.lastIndex.toFloat() * sw
+            val rawIndex = scrollAnim.value / sw
+            val snapIdx =
+                when {
+                    netDrag < -sw * 0.14f ->
+                        floor(rawIndex + 0.86f).toInt().coerceIn(0, modes.lastIndex)
+                    netDrag > sw * 0.14f ->
+                        ceil(rawIndex - 0.86f).toInt().coerceIn(0, modes.lastIndex)
+                    else -> rawIndex.roundToInt().coerceIn(0, modes.lastIndex)
+                }
+            val nextMode = modes[snapIdx]
+            if (nextMode != currentSelectedMode) {
+                currentOnSelectMode(nextMode)
+            }
+            scope.launch {
+                scrollAnim.animateTo(
+                    targetValue = (snapIdx * sw).coerceIn(0f, limit),
+                    animationSpec =
+                        spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                )
+                isDragging = false
+            }
+        }
+
+        val liveCenterIdx =
+            if (isDragging) {
+                (scrollAnim.value / slotWidthPx.coerceAtLeast(1f))
+                    .roundToInt()
+                    .coerceIn(0, modes.lastIndex)
+            } else {
+                selectedIdx
+            }
+
+        Box(
+            modifier =
+                Modifier.fillMaxSize()
+                    .clip(RoundedCornerShape(15.dp))
+                    .pointerInput(Unit) {
+                        var netDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                netDrag = 0f
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                netDrag += dragAmount
+                                val limit = modes.lastIndex.toFloat() * currentSlotWidthPx
+                                val next = (scrollAnim.value - dragAmount).coerceIn(0f, limit)
+                                scope.launch { scrollAnim.snapTo(next) }
+                            },
+                            onDragCancel = { settleAndAutoSelect(0f) },
+                            onDragEnd = { settleAndAutoSelect(netDrag) },
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            val targetIdx =
+                                when {
+                                    offset.x < width * 0.36f && currentSelectedIdx > 0 ->
+                                        currentSelectedIdx - 1
+                                    offset.x > width * 0.64f && currentSelectedIdx < modes.lastIndex ->
+                                        currentSelectedIdx + 1
+                                    else -> currentSelectedIdx
+                                }
+                            if (targetIdx != currentSelectedIdx) {
+                                currentOnSelectMode(modes[targetIdx])
+                            }
+                        }
+                    },
+            contentAlignment = Alignment.Center,
+        ) {
+            // Active liquid glass inner ring around the centered slot
             Box(
                 modifier =
-                    Modifier.offset { IntOffset(animatedOffsetPx.roundToInt(), 0) }
-                        .width(widthDp)
-                        .height(30.dp)
+                    Modifier.fillMaxSize()
                         .clip(RoundedCornerShape(15.dp))
                         .background(
                             Brush.verticalGradient(
@@ -1559,45 +1829,64 @@ private fun LiquidModeCarousel(
                             shape = RoundedCornerShape(15.dp),
                         )
             )
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+            // Each mode label translates smoothly across the centered viewport without requiredWidth centering offset bugs
             modes.forEachIndexed { idx, mode ->
-                val selected = mode == selectedMode
+                val active = idx == liveCenterIdx
                 val textColor by
                     animateColorAsState(
-                        targetValue = if (selected) accent else CameraTextPrimary,
-                        animationSpec = tween(160),
+                        targetValue = if (active) accent else CameraTextPrimary,
+                        animationSpec = tween(140),
                         label = "modeTextColor",
                     )
                 val labelText = stringResource(mode.labelRes)
                 Box(
                     modifier =
-                        Modifier.weight(1f)
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .onGloballyPositioned { coords ->
-                                tabOffsetsPx[idx] = coords.positionInParent().x.roundToInt()
-                                tabWidthsPx[idx] = coords.size.width
+                        Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                val tx = idx * slotWidthPx - scrollAnim.value
+                                translationX = tx
+                                val dist = abs(tx / slotWidthPx.coerceAtLeast(1f))
+                                alpha = (1f - dist * 0.92f).coerceIn(0f, 1f)
                             }
-                            .liquidPressClickable(pressedScale = 0.94f) { onSelectMode(mode) }
                             .testTag("mode_tab_${mode.name.lowercase()}"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = labelText,
                         style =
-                            MaterialTheme.typography.labelMedium.copy(shadow = LiquidTextShadow),
-                        fontSize = 11.sp,
+                            MaterialTheme.typography.labelMedium.copy(
+                                shadow = LiquidTextShadow
+                            ),
+                        fontSize = 11.5.sp,
+                        letterSpacing = 0.4.sp,
                         maxLines = 1,
                         color = textColor,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
+            }
+
+            // Subtle left/right slide indicators
+            if (liveCenterIdx > 0) {
+                Text(
+                    text = "‹",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                    fontSize = 12.sp,
+                    color = CameraTextPrimary.copy(alpha = 0.58f),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 7.dp),
+                )
+            }
+            if (liveCenterIdx < modes.lastIndex) {
+                Text(
+                    text = "›",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = LiquidTextShadow),
+                    fontSize = 12.sp,
+                    color = CameraTextPrimary.copy(alpha = 0.58f),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 7.dp),
+                )
             }
         }
     }
@@ -1627,9 +1916,9 @@ fun IosShutterButton(
         animateDpAsState(
             targetValue =
                 when {
-                    isRecording -> 28.dp
-                    isPressed && enabled -> 50.dp
-                    else -> 58.dp
+                    isRecording -> 26.dp
+                    isPressed && enabled -> 45.dp
+                    else -> 52.dp
                 },
             animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
             label = "shutterCoreSize",
@@ -1637,7 +1926,7 @@ fun IosShutterButton(
 
     val coreCorner by
         animateDpAsState(
-            targetValue = if (isRecording) 9.dp else 32.dp,
+            targetValue = if (isRecording) 8.dp else 28.dp,
             animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
             label = "shutterCoreCorner",
         )
@@ -1721,7 +2010,7 @@ fun IosShutterButton(
                     scaleX = outerScale
                     scaleY = outerScale
                 }
-                .size(78.dp)
+                .size(70.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(

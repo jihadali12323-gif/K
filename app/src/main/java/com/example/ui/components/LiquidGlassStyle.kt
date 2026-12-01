@@ -44,6 +44,8 @@ data class GlassBackdropState(
     val blurredBitmap: ImageBitmap? = null,
     val rootWidthPx: Float = 0f,
     val rootHeightPx: Float = 0f,
+    val blurLevel: Float = 0.62f,
+    val liquidLevel: Float = 0.68f,
 )
 
 val LocalGlassBackdrop = compositionLocalOf { GlassBackdropState() }
@@ -105,6 +107,8 @@ fun CinematicGlassPanel(
 ) {
     val backdrop = LocalGlassBackdrop.current
     val boundsRef = remember { GlassBoundsRef() }
+    val blurAmt = backdrop.blurLevel.coerceIn(0f, 1f)
+    val liquidAmt = backdrop.liquidLevel.coerceIn(0f, 1f)
 
     Box(
         modifier =
@@ -123,7 +127,8 @@ fun CinematicGlassPanel(
                 backdrop.rootWidthPx > 1f &&
                 backdrop.rootHeightPx > 1f &&
                 bounds.width > 1f &&
-                bounds.height > 1f
+                bounds.height > 1f &&
+                blurAmt > 0.03f
             ) {
                 val scaleX = bmp.width.toFloat() / backdrop.rootWidthPx
                 val scaleY = bmp.height.toFloat() / backdrop.rootHeightPx
@@ -132,8 +137,9 @@ fun CinematicGlassPanel(
                 val centerX = (bounds.left + bounds.width * 0.5f) * scaleX
                 val centerY = (bounds.top + bounds.height * 0.5f) * scaleY
 
-                val refractedW = (rawW * 0.90f).roundToInt().coerceIn(2, bmp.width)
-                val refractedH = (rawH * 0.90f).roundToInt().coerceIn(2, bmp.height)
+                val refractScale = (0.98f - liquidAmt * 0.14f).coerceIn(0.82f, 0.99f)
+                val refractedW = (rawW * refractScale).roundToInt().coerceIn(2, bmp.width)
+                val refractedH = (rawH * refractScale).roundToInt().coerceIn(2, bmp.height)
                 val srcX =
                     (centerX - refractedW * 0.5f)
                         .roundToInt()
@@ -153,24 +159,39 @@ fun CinematicGlassPanel(
                             size.width.roundToInt().coerceAtLeast(1),
                             size.height.roundToInt().coerceAtLeast(1),
                         ),
-                    alpha = 0.94f,
+                    alpha = (0.28f + blurAmt * 0.70f).coerceIn(0.25f, 0.98f),
                 )
             } else {
-                drawRect(color = Color(0x740C1018))
+                drawRect(color = Color(0xFF0C1018).copy(alpha = 0.24f + blurAmt * 0.42f))
             }
         }
 
+        val resolvedTint = tintColor.copy(alpha = (tintColor.alpha * (0.45f + blurAmt * 0.85f)).coerceIn(0.08f, 0.85f))
+        val specularScale = (0.25f + liquidAmt * 1.15f).coerceIn(0.2f, 1.4f)
         Box(
             modifier =
                 Modifier.matchParentSize()
-                    .background(tintColor)
-                    .background(LiquidGlassSurfaceFill)
+                    .background(resolvedTint)
+                    .background(
+                        Brush.linearGradient(
+                            0.0f to Color.White.copy(alpha = (0.16f * specularScale).coerceIn(0.04f, 0.36f)),
+                            0.34f to Color.White.copy(alpha = (0.07f * specularScale).coerceIn(0.02f, 0.18f)),
+                            0.68f to Color.White.copy(alpha = 0.03f),
+                            1.0f to Color(0xFF04060A).copy(alpha = 0.10f + blurAmt * 0.14f),
+                        )
+                    )
                     .drawWithContent {
                         drawContent()
                         val inset = borderWidth.toPx() * 1.4f
                         val r = cornerRadius.toPx().coerceAtMost(size.minDimension / 2f)
                         drawRoundRect(
-                            brush = LiquidGlassInnerChromaticRim,
+                            brush =
+                                Brush.linearGradient(
+                                    0.0f to Color(0xFFDCEEFF).copy(alpha = (0.22f * specularScale).coerceIn(0.05f, 0.48f)),
+                                    0.38f to Color.White.copy(alpha = (0.09f * specularScale).coerceIn(0.02f, 0.22f)),
+                                    0.72f to Color.Black.copy(alpha = 0.09f),
+                                    1.0f to Color(0xFFFFF2D8).copy(alpha = (0.18f * specularScale).coerceIn(0.04f, 0.38f)),
+                                ),
                             topLeft = Offset(inset, inset),
                             size =
                                 Size(
@@ -183,10 +204,10 @@ fun CinematicGlassPanel(
                         drawRoundRect(
                             brush =
                                 Brush.verticalGradient(
-                                    0.0f to Color(0x28FFFFFF),
+                                    0.0f to Color.White.copy(alpha = (0.15f * specularScale).coerceIn(0.03f, 0.32f)),
                                     0.24f to Color.Transparent,
                                     0.85f to Color.Transparent,
-                                    1.0f to Color(0x16000000),
+                                    1.0f to Color.Black.copy(alpha = 0.08f + blurAmt * 0.10f),
                                 ),
                             cornerRadius = CornerRadius(r),
                         )
@@ -208,6 +229,8 @@ fun Modifier.liquidGlassSurface(
 ): Modifier = composed {
     val backdrop = LocalGlassBackdrop.current
     val boundsRef = remember { GlassBoundsRef() }
+    val blurAmt = backdrop.blurLevel.coerceIn(0f, 1f)
+    val liquidAmt = backdrop.liquidLevel.coerceIn(0f, 1f)
 
     this.onGloballyPositioned { coords ->
             boundsRef.rect = coords.boundsInRoot()
@@ -221,7 +244,8 @@ fun Modifier.liquidGlassSurface(
                 backdrop.rootWidthPx > 1f &&
                 backdrop.rootHeightPx > 1f &&
                 bounds.width > 1f &&
-                bounds.height > 1f
+                bounds.height > 1f &&
+                blurAmt > 0.03f
             ) {
                 val scaleX = bmp.width.toFloat() / backdrop.rootWidthPx
                 val scaleY = bmp.height.toFloat() / backdrop.rootHeightPx
@@ -230,8 +254,9 @@ fun Modifier.liquidGlassSurface(
                 val centerX = (bounds.left + bounds.width * 0.5f) * scaleX
                 val centerY = (bounds.top + bounds.height * 0.5f) * scaleY
 
-                val refractedW = (rawW * 0.90f).roundToInt().coerceIn(2, bmp.width)
-                val refractedH = (rawH * 0.90f).roundToInt().coerceIn(2, bmp.height)
+                val refractScale = (0.98f - liquidAmt * 0.14f).coerceIn(0.82f, 0.99f)
+                val refractedW = (rawW * refractScale).roundToInt().coerceIn(2, bmp.width)
+                val refractedH = (rawH * refractScale).roundToInt().coerceIn(2, bmp.height)
                 val srcX =
                     (centerX - refractedW * 0.5f)
                         .roundToInt()
@@ -251,14 +276,28 @@ fun Modifier.liquidGlassSurface(
                             size.width.roundToInt().coerceAtLeast(1),
                             size.height.roundToInt().coerceAtLeast(1),
                         ),
-                    alpha = 0.94f,
+                    alpha = (0.28f + blurAmt * 0.70f).coerceIn(0.25f, 0.98f),
                 )
             } else {
-                drawRect(color = Color(0x640D121B))
+                drawRect(color = Color(0xFF0D121B).copy(alpha = 0.22f + blurAmt * 0.36f))
             }
 
-            drawRect(color = tintColor)
-            drawRect(brush = LiquidGlassSurfaceFill)
+            val specularScale = (0.25f + liquidAmt * 1.15f).coerceIn(0.2f, 1.4f)
+            drawRect(
+                color =
+                    tintColor.copy(
+                        alpha = (tintColor.alpha * (0.45f + blurAmt * 0.85f)).coerceIn(0.08f, 0.85f)
+                    )
+            )
+            drawRect(
+                brush =
+                    Brush.linearGradient(
+                        0.0f to Color.White.copy(alpha = (0.16f * specularScale).coerceIn(0.04f, 0.36f)),
+                        0.34f to Color.White.copy(alpha = (0.07f * specularScale).coerceIn(0.02f, 0.18f)),
+                        0.68f to Color.White.copy(alpha = 0.03f),
+                        1.0f to Color(0xFF04060A).copy(alpha = 0.10f + blurAmt * 0.14f),
+                    )
+            )
 
             drawContent()
 
@@ -266,7 +305,13 @@ fun Modifier.liquidGlassSurface(
             val r = cornerRadius.toPx().coerceAtMost(size.minDimension / 2f)
 
             drawRoundRect(
-                brush = LiquidGlassInnerChromaticRim,
+                brush =
+                    Brush.linearGradient(
+                        0.0f to Color(0xFFDCEEFF).copy(alpha = (0.22f * specularScale).coerceIn(0.05f, 0.48f)),
+                        0.38f to Color.White.copy(alpha = (0.09f * specularScale).coerceIn(0.02f, 0.22f)),
+                        0.72f to Color.Black.copy(alpha = 0.09f),
+                        1.0f to Color(0xFFFFF2D8).copy(alpha = (0.18f * specularScale).coerceIn(0.04f, 0.38f)),
+                    ),
                 topLeft = Offset(inset, inset),
                 size =
                     Size(
@@ -280,15 +325,25 @@ fun Modifier.liquidGlassSurface(
             drawRoundRect(
                 brush =
                     Brush.verticalGradient(
-                        0.0f to Color(0x28FFFFFF),
+                        0.0f to Color.White.copy(alpha = (0.15f * specularScale).coerceIn(0.03f, 0.32f)),
                         0.24f to Color.Transparent,
                         0.84f to Color.Transparent,
-                        1.0f to Color(0x16000000),
+                        1.0f to Color.Black.copy(alpha = 0.08f + blurAmt * 0.10f),
                     ),
                 cornerRadius = CornerRadius(r),
             )
         }
-        .border(width = borderWidth, brush = LiquidGlassSpecularBorder, shape = shape)
+        .border(
+            width = borderWidth,
+            brush =
+                Brush.linearGradient(
+                    0.0f to Color.White.copy(alpha = (0.22f + liquidAmt * 0.42f).coerceIn(0.18f, 0.72f)),
+                    0.35f to Color.White.copy(alpha = (0.10f + liquidAmt * 0.18f).coerceIn(0.08f, 0.34f)),
+                    0.7f to Color.White.copy(alpha = 0.10f),
+                    1.0f to Color.White.copy(alpha = (0.16f + liquidAmt * 0.26f).coerceIn(0.12f, 0.50f)),
+                ),
+            shape = shape,
+        )
 }
 
 /**

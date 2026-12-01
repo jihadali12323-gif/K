@@ -114,6 +114,7 @@ class CameraController(
         selectedPhotoResolution: PhotoResolutionOption?,
         rawCaptureEnabled: Boolean,
         manualControls: ManualControlsState,
+        targetUiZoomAfterBind: Float? = null,
         onCapabilitiesChanged: (CameraCapabilities) -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -209,9 +210,11 @@ class CameraController(
                         }.getOrDefault(false)
                     val supportsVideoStab =
                         supportsVideo && hasHardwareVideoStabilization(preBindInfo)
-                    val wantStabilization = stabilizationMode != VideoStabilizationMode.OFF
-
                     val hardwareCaps = inspectCamera2Hardware(preBindInfo)
+                    val wantEisStabilization =
+                        mode.isVideoMode &&
+                            (stabilizationMode == VideoStabilizationMode.STEADY ||
+                                stabilizationMode == VideoStabilizationMode.GYRO)
                     val supportsHdrVideo10Bit = false
                     val rawCaps =
                         runCatching {
@@ -223,9 +226,7 @@ class CameraController(
                     val supportsRaw = supportsRawJoint || supportsRawOnly
 
                     val afMode =
-                        if (manualControls.isManualFocus && hardwareCaps.minFocusDistance > 0f) {
-                            CaptureRequest.CONTROL_AF_MODE_OFF
-                        } else if (mode.isVideoMode) {
+                        if (mode.isVideoMode) {
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                         } else {
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
@@ -236,19 +237,19 @@ class CameraController(
                             .setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
                     Camera2Interop.Extender(previewBuilder).apply {
                         setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, afMode)
-                        applyCamera2ManualOptions(
+                        applyCamera2BaseOptions(
                             extender = this,
-                            manual = manualControls,
                             hw = hardwareCaps,
-                            isVideoMode = mode.isVideoMode,
                             hdrSceneActive =
                                 hdrEnabled &&
                                     !mode.isVideoMode &&
                                     hardwareCaps.supportsHdrSceneMode &&
-                                    flashMode == FlashMode.OFF,
+                                    flashMode == FlashMode.OFF &&
+                                    !(mode == CameraMode.PRO && manualControls.isManualExposureActive),
+                            stabilizationMode = stabilizationMode,
                         )
                     }
-                    if (wantStabilization && supportsPreviewStab) {
+                    if (wantEisStabilization && supportsPreviewStab) {
                         previewBuilder.setPreviewStabilizationEnabled(true)
                     }
                     val preview =
@@ -289,15 +290,15 @@ class CameraController(
                     }
                     Camera2Interop.Extender(imageCaptureBuilder).apply {
                         setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, afMode)
-                        applyCamera2ManualOptions(
+                        applyCamera2BaseOptions(
                             extender = this,
-                            manual = manualControls,
                             hw = hardwareCaps,
-                            isVideoMode = false,
                             hdrSceneActive =
                                 hdrEnabled &&
                                     hardwareCaps.supportsHdrSceneMode &&
-                                    flashMode == FlashMode.OFF,
+                                    flashMode == FlashMode.OFF &&
+                                    !(mode == CameraMode.PRO && manualControls.isManualExposureActive),
+                            stabilizationMode = stabilizationMode,
                         )
                     }
                     val imageCapture = imageCaptureBuilder.build()
@@ -324,7 +325,7 @@ class CameraController(
                                 videoResolution = effectiveVideoOption,
                                 videoBitrate = videoBitrate,
                                 isSlowMotion = false,
-                                enableVideoStabilization = wantStabilization && supportsVideoStab,
+                                enableVideoStabilization = wantEisStabilization && supportsVideoStab,
                                 useCodecCapabilitiesFallback = !hasValidEncoderProfiles,
                             )
                         } else if (mode.isVideoMode && supportsVideo) {
@@ -333,7 +334,7 @@ class CameraController(
                                     cameraInfo = preBindInfo,
                                     resolution = effectiveVideoOption,
                                     videoBitrate = videoBitrate,
-                                    enableVideoStabilization = wantStabilization && supportsVideoStab,
+                                    enableVideoStabilization = wantEisStabilization && supportsVideoStab,
                                     useCodecCapabilitiesFallback = !hasValidEncoderProfiles,
                                 )
                             videoCaptureUseCase = videoCapture
@@ -359,16 +360,39 @@ class CameraController(
                     val info = boundCamera.cameraInfo
                     val zoomState = info.zoomState.value
                     val expState = info.exposureState
+                    val activeId =
+                        runCatching { Camera2CameraInfo.from(info).cameraId }.getOrDefault("")
+                    val ultraWideLens =
+                        if (!useFront) availableLenses.firstOrNull { it.label == "Ultra-Wide" }
+                        else null
+                    val wideLens =
+                        if (!useFront) availableLenses.firstOrNull { it.label == "Wide" }
+                        else null
+
+                    val hwMin = (zoomState?.minZoomRatio ?: 1f).coerceAtLeast(0.4f)
+                    val hwMax = (zoomState?.maxZoomRatio ?: 8f).coerceAtLeast(hwMin)
+                    val isSeparateUltraWide =
+                        !useFront &&
+                            ultraWideLens != null &&
+                            activeId == ultraWideLens.cameraId &&
+                            hwMin > 0.72f
+                    val hasTrueUltraWide =
+                        !useFront && (hwMin <= 0.72f || ultraWideLens != null)
+                    val uiMinZoom = if (!useFront) 0.5f else hwMin.coerceAtLeast(0.5f)
+                    val uiMaxZoom = if (!useFront) maxOf(10f, hwMax) else hwMax.coerceAtLeast(1f)
 
                     val capabilities =
                         CameraCapabilities(
-                            activeCameraId =
-                                runCatching { Camera2CameraInfo.from(info).cameraId }.getOrDefault(""),
+                            activeCameraId = activeId,
                             hasBackCamera = hasBack,
                             hasFrontCamera = hasFront,
                             hasFlashUnit = info.hasFlashUnit(),
-                            minZoomRatio = zoomState?.minZoomRatio ?: 1f,
-                            maxZoomRatio = zoomState?.maxZoomRatio ?: 8f,
+                            minZoomRatio = uiMinZoom,
+                            maxZoomRatio = uiMaxZoom,
+                            hardwareMinZoomRatio = hwMin,
+                            hardwareMaxZoomRatio = hwMax,
+                            ultraWideLensId = ultraWideLens?.cameraId,
+                            wideLensId = wideLens?.cameraId,
                             exposureMinIndex = expState.exposureCompensationRange.lower,
                             exposureMaxIndex = expState.exposureCompensationRange.upper,
                             exposureStepEv = expState.exposureCompensationStep.toFloat(),
@@ -377,6 +401,7 @@ class CameraController(
                             supports4k = supports4k,
                             maxSupportedFps = maxSupportedFps,
                             supportsVideoStabilization = supportsVideoStab || supportsPreviewStab,
+                            supportsOis = hardwareCaps.supportsOis,
                             supportedVideoOptions = supportedVideoOptions,
                             supportsManualSensor = hardwareCaps.supportsManualSensor,
                             isoMin = hardwareCaps.isoMin,
@@ -395,7 +420,24 @@ class CameraController(
                     currentCapabilities = capabilities
                     onCapabilitiesChanged(capabilities)
 
-                    zoomController.attachCamera(boundCamera, lifecycleOwner)
+                    zoomController.attachCamera(
+                        camera = boundCamera,
+                        lifecycleOwner = lifecycleOwner,
+                        uiMinZoom = uiMinZoom,
+                        uiMaxZoom = uiMaxZoom,
+                        isSeparateUltraWideLens = isSeparateUltraWide,
+                        hasTrueUltraWideCapability = hasTrueUltraWide,
+                        targetUiZoomAfterBind = targetUiZoomAfterBind,
+                    )
+
+                    if (mode == CameraMode.PRO && manualControls.hasAnyManualOverride) {
+                        applyManualControls(manualControls)
+                    } else {
+                        runCatching {
+                            Camera2CameraControl.from(boundCamera.cameraControl)
+                                .clearCaptureRequestOptions()
+                        }
+                    }
                 } catch (e: Exception) {
                     onError(e.localizedMessage ?: "Unable to initialize camera")
                 }
@@ -409,6 +451,12 @@ class CameraController(
         val cam = camera ?: return
         val caps = currentCapabilities
         val cam2Control = Camera2CameraControl.from(cam.cameraControl)
+
+        if (!manual.hasAnyManualOverride) {
+            runCatching { cam2Control.clearCaptureRequestOptions() }
+            return
+        }
+
         val builder = CaptureRequestOptions.Builder()
 
         if (manual.isManualExposureActive && caps.supportsManualSensor) {
@@ -424,9 +472,6 @@ class CameraController(
                 CaptureRequest.SENSOR_EXPOSURE_TIME,
                 manual.shutterSpeedNs.coerceIn(caps.exposureTimeMinNs, caps.exposureTimeMaxNs),
             )
-        } else {
-            // Clear prior manual AE overrides so CameraX Flash AE modes (AUTO / ON) stay active
-            runCatching { cam2Control.clearCaptureRequestOptions() }
         }
 
         if (manual.isManualFocus && caps.minFocusDistanceDiopters > 0f) {
@@ -438,21 +483,16 @@ class CameraController(
                 CaptureRequest.LENS_FOCUS_DISTANCE,
                 manual.focusDistanceDiopters.coerceIn(0f, caps.minFocusDistanceDiopters),
             )
-        } else {
-            builder.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AF_MODE,
-                if (currentIsVideoMode) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-            )
         }
 
-        val wbMode =
-            if (manual.whiteBalance in caps.supportedWhiteBalances) {
-                manual.whiteBalance.camera2Mode
-            } else {
-                CaptureRequest.CONTROL_AWB_MODE_AUTO
-            }
-        builder.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wbMode)
+        if (manual.whiteBalance != WhiteBalanceMode.AUTO &&
+            manual.whiteBalance in caps.supportedWhiteBalances
+        ) {
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AWB_MODE,
+                manual.whiteBalance.camera2Mode,
+            )
+        }
 
         runCatching {
             cam2Control.setCaptureRequestOptions(builder.build())
@@ -460,27 +500,13 @@ class CameraController(
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun <T> applyCamera2ManualOptions(
+    private fun <T> applyCamera2BaseOptions(
         extender: Camera2Interop.Extender<T>,
-        manual: ManualControlsState,
         hw: HardwareCaps,
-        isVideoMode: Boolean,
         hdrSceneActive: Boolean,
+        stabilizationMode: VideoStabilizationMode,
     ) {
-        if (manual.isManualExposureActive && hw.supportsManualSensor) {
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_MODE,
-                CaptureRequest.CONTROL_AE_MODE_OFF,
-            )
-            extender.setCaptureRequestOption(
-                CaptureRequest.SENSOR_SENSITIVITY,
-                manual.isoValue.coerceIn(hw.isoMin, hw.isoMax),
-            )
-            extender.setCaptureRequestOption(
-                CaptureRequest.SENSOR_EXPOSURE_TIME,
-                manual.shutterSpeedNs.coerceIn(hw.exposureMinNs, hw.exposureMaxNs),
-            )
-        } else if (hdrSceneActive) {
+        if (hdrSceneActive) {
             extender.setCaptureRequestOption(
                 CaptureRequest.CONTROL_MODE,
                 CaptureRequest.CONTROL_MODE_USE_SCENE_MODE,
@@ -491,30 +517,40 @@ class CameraController(
             )
         }
 
-        if (manual.isManualFocus && hw.minFocusDistance > 0f) {
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AF_MODE,
-                CaptureRequest.CONTROL_AF_MODE_OFF,
-            )
-            extender.setCaptureRequestOption(
-                CaptureRequest.LENS_FOCUS_DISTANCE,
-                manual.focusDistanceDiopters.coerceIn(0f, hw.minFocusDistance),
-            )
-        } else {
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AF_MODE,
-                if (isVideoMode) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-            )
-        }
-
-        val wbMode =
-            if (manual.whiteBalance in hw.supportedWhiteBalances) {
-                manual.whiteBalance.camera2Mode
-            } else {
-                CaptureRequest.CONTROL_AWB_MODE_AUTO
+        when (stabilizationMode) {
+            VideoStabilizationMode.OIS -> {
+                if (hw.supportsOis) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON,
+                    )
+                }
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
             }
-        extender.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wbMode)
+            VideoStabilizationMode.STEADY, VideoStabilizationMode.GYRO -> {
+                if (hw.supportsOis) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                    )
+                }
+            }
+            VideoStabilizationMode.OFF -> {
+                if (hw.supportsOis) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                    )
+                }
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
+            }
+        }
     }
 
     private data class HardwareCaps(
@@ -527,6 +563,7 @@ class CameraController(
         val supportedWhiteBalances: List<WhiteBalanceMode> = listOf(WhiteBalanceMode.AUTO),
         val photoResolutions: List<PhotoResolutionOption> = emptyList(),
         val supportsHdrSceneMode: Boolean = false,
+        val supportsOis: Boolean = false,
         val hardwareLevelLabel: String = "LIMITED",
     )
 
@@ -614,6 +651,13 @@ class CameraController(
                 else -> "LEGACY"
             }
 
+        val oisModes =
+            cam2.getCameraCharacteristic(
+                CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
+            )
+        val supportsOis =
+            oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+
         return HardwareCaps(
             supportsManualSensor = supportsManual,
             isoMin = isoRange?.lower ?: 100,
@@ -624,6 +668,7 @@ class CameraController(
             supportedWhiteBalances = wbList,
             photoResolutions = pickedResolutions,
             supportsHdrSceneMode = supportsHdrScene,
+            supportsOis = supportsOis,
             hardwareLevelLabel = hwLevel,
         )
     }

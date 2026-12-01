@@ -4,12 +4,17 @@ import android.content.Intent
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,6 +73,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -81,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.media.LivePhotoBuffer
 import com.example.model.CapturedMedia
 import com.example.model.GalleryFilterTab
 import com.example.ui.theme.CameraBlack
@@ -97,6 +105,7 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun GalleryScreen(
@@ -339,6 +348,31 @@ fun GalleryScreen(
                                                 .background(accent)
                                                 .padding(horizontal = 5.dp, vertical = 2.dp),
                                     )
+                                } else if (item.isLivePhoto) {
+                                    Row(
+                                        modifier =
+                                            Modifier.align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(CameraBlack.copy(alpha = 0.72f))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Box(
+                                            modifier =
+                                                Modifier.size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.label_live),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -361,7 +395,7 @@ fun GalleryScreen(
                 if (item.isVideo) {
                     VideoReviewPage(media = item, accent = accent)
                 } else {
-                    PhotoReviewPage(media = item)
+                    PhotoReviewPage(media = item, accent = accent)
                 }
             }
 
@@ -617,14 +651,61 @@ private fun ViewerActionButton(
 }
 
 @Composable
-private fun PhotoReviewPage(media: CapturedMedia) {
+private fun PhotoReviewPage(media: CapturedMedia, accent: Color) {
     var scale by remember(media.uri) { mutableFloatStateOf(1f) }
     var pan by remember(media.uri) { mutableStateOf(Offset.Zero) }
+    var liveFrames by remember(media.uri, media.livePhotoFramesDir) {
+        mutableStateOf<List<ImageBitmap>>(emptyList())
+    }
+    var isHoldPlaying by remember(media.uri) { mutableStateOf(false) }
+    var oneShotTrigger by remember(media.uri) { mutableIntStateOf(0) }
+    var isOneShotPlaying by remember(media.uri) { mutableStateOf(false) }
+    var liveFrameIndex by remember(media.uri) { mutableIntStateOf(0) }
+
+    val isLivePlaying = (isHoldPlaying || isOneShotPlaying) && liveFrames.size >= 2
+
+    LaunchedEffect(media.livePhotoFramesDir) {
+        val dir = media.livePhotoFramesDir
+        liveFrames =
+            if (!dir.isNullOrBlank()) LivePhotoBuffer.loadLivePhotoFrames(dir)
+            else emptyList()
+    }
+
+    LaunchedEffect(isHoldPlaying, liveFrames) {
+        if (!isHoldPlaying || liveFrames.size < 2) return@LaunchedEffect
+        liveFrameIndex = 0
+        while (isHoldPlaying) {
+            delay(55L)
+            liveFrameIndex = (liveFrameIndex + 1) % liveFrames.size
+        }
+        liveFrameIndex = 0
+    }
+
+    LaunchedEffect(oneShotTrigger, liveFrames) {
+        if (oneShotTrigger <= 0 || liveFrames.size < 2) return@LaunchedEffect
+        isOneShotPlaying = true
+        try {
+            for (idx in liveFrames.indices) {
+                liveFrameIndex = idx
+                delay(55L)
+            }
+        } finally {
+            isOneShotPlaying = false
+            liveFrameIndex = 0
+        }
+    }
+
+    val liveMotionScale by
+        animateFloatAsState(
+            targetValue = if (isLivePlaying) 1.045f else 1f,
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+            label = "livePhotoMotionScale",
+        )
 
     Box(
         modifier =
             Modifier.fillMaxSize()
-                .pointerInput(media.uri) {
+                .pointerInput(media.uri, liveFrames.size) {
                     detectTapGestures(
                         onDoubleTap = {
                             if (scale > 1.2f) {
@@ -633,7 +714,26 @@ private fun PhotoReviewPage(media: CapturedMedia) {
                             } else {
                                 scale = 2.4f
                             }
-                        }
+                        },
+                        onPress = {
+                            if (liveFrames.size >= 2) {
+                                kotlinx.coroutines.coroutineScope {
+                                    val holdJob =
+                                        launch {
+                                            delay(150L)
+                                            isHoldPlaying = true
+                                        }
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        holdJob.cancel()
+                                        isHoldPlaying = false
+                                    }
+                                }
+                            } else {
+                                tryAwaitRelease()
+                            }
+                        },
                     )
                 }
                 .pointerInput(media.uri) {
@@ -651,12 +751,75 @@ private fun PhotoReviewPage(media: CapturedMedia) {
             contentScale = ContentScale.Fit,
             modifier =
                 Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = scale * liveMotionScale
+                    scaleY = scale * liveMotionScale
                     translationX = pan.x
                     translationY = pan.y
                 },
         )
+
+        if (isLivePlaying) {
+            val frame = liveFrames.getOrNull(liveFrameIndex)
+            if (frame != null) {
+                Image(
+                    bitmap = frame,
+                    contentDescription = media.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier =
+                        Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = scale * liveMotionScale
+                            scaleY = scale * liveMotionScale
+                            translationX = pan.x
+                            translationY = pan.y
+                        },
+                )
+            }
+        }
+
+        if (media.isLivePhoto && liveFrames.size >= 2) {
+            Row(
+                modifier =
+                    Modifier.align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, top = 68.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (isLivePlaying) accent.copy(alpha = 0.28f)
+                            else CameraBlack.copy(alpha = 0.65f)
+                        )
+                        .border(
+                            1.dp,
+                            if (isLivePlaying) accent else CameraGlassBorder,
+                            RoundedCornerShape(16.dp),
+                        )
+                        .clickable { oneShotTrigger++ }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("gallery_live_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Canvas(modifier = Modifier.size(13.dp)) {
+                    drawCircle(
+                        color = accent,
+                        radius = size.minDimension * 0.44f,
+                        style = Stroke(width = 1.4.dp.toPx()),
+                    )
+                    drawCircle(
+                        color = accent,
+                        radius = size.minDimension * 0.16f,
+                    )
+                }
+                Text(
+                    text =
+                        if (isLivePlaying) stringResource(R.string.label_live)
+                        else stringResource(R.string.label_live_hold_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                )
+            }
+        }
     }
 }
 

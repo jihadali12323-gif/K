@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.AndroidViewModel
@@ -8,7 +9,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.camera.CameraController
+import com.example.camera.ZoomControllerState
 import com.example.data.AppSettingsRepository
+import com.example.media.LivePhotoBuffer
 import com.example.media.MediaStoreRepository
 import com.example.model.AppThemeOption
 import com.example.model.AspectRatioOption
@@ -60,12 +63,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         )
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
+    val zoomState: StateFlow<ZoomControllerState> = cameraController.zoomController.state
+
+    val livePhotoBuffer = LivePhotoBuffer()
 
     private var countdownJob: Job? = null
     private var focusHideJob: Job? = null
     private var recordingTickerJob: Job? = null
     private var bannerHideJob: Job? = null
     private var zoomDialCollapseJob: Job? = null
+    private var pendingLensTargetZoom: Float? = null
+    private var savedProManualControls: ManualControlsState = ManualControlsState()
+    private var savedProRawCapture: Boolean = false
+    private var savedProExposureIndex: Int = 0
+    private var savedStandardVideoResolution: VideoResolutionOption? = null
 
     init {
         viewModelScope.launch {
@@ -85,16 +96,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            cameraController.zoomController.state.collect { zoomState ->
+            cameraController.zoomController.state.collect { zs ->
+                val settled = !zs.isInteracting && !zs.isAnimating
                 _uiState.update { s ->
-                    s.copy(
-                        zoomRatio = zoomState.zoomRatio,
-                        capabilities =
-                            s.capabilities.copy(
-                                minZoomRatio = zoomState.minZoomRatio,
-                                maxZoomRatio = zoomState.maxZoomRatio,
-                            ),
-                    )
+                    val capsChanged =
+                        s.capabilities.minZoomRatio != zs.minZoomRatio ||
+                            s.capabilities.maxZoomRatio != zs.maxZoomRatio ||
+                            s.capabilities.hardwareMinZoomRatio != zs.hardwareMinZoomRatio ||
+                            s.capabilities.hardwareMaxZoomRatio != zs.hardwareMaxZoomRatio
+                    val settledChanged =
+                        settled &&
+                            (kotlin.math.abs(s.zoomRatio - zs.zoomRatio) > 0.001f ||
+                                s.zoomVelocity != 0f)
+                    if (!capsChanged && !settledChanged) {
+                        s
+                    } else {
+                        s.copy(
+                            zoomRatio = if (settled) zs.zoomRatio else s.zoomRatio,
+                            zoomVelocity = if (settled) 0f else s.zoomVelocity,
+                            capabilities =
+                                if (capsChanged) {
+                                    s.capabilities.copy(
+                                        minZoomRatio = zs.minZoomRatio,
+                                        maxZoomRatio = zs.maxZoomRatio,
+                                        hardwareMinZoomRatio = zs.hardwareMinZoomRatio,
+                                        hardwareMaxZoomRatio = zs.hardwareMaxZoomRatio,
+                                    )
+                                } else {
+                                    s.capabilities
+                                },
+                        )
+                    }
                 }
             }
         }
@@ -128,6 +160,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun bindCamera(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         val current = _uiState.value
+        val targetZoomOnBind = pendingLensTargetZoom
+        pendingLensTargetZoom = null
         cameraController.bindCamera(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
@@ -142,6 +176,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             selectedPhotoResolution = current.selectedPhotoResolution,
             rawCaptureEnabled = current.rawCaptureEnabled,
             manualControls = current.manualControls,
+            targetUiZoomAfterBind = targetZoomOnBind,
             onCapabilitiesChanged = { caps ->
                 _uiState.update { s ->
                     val validatedVideo =
@@ -208,22 +243,93 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (current.isFocusLocked) {
             cameraController.unlockFocus()
         }
+
+        if (current.mode == CameraMode.PRO) {
+            savedProManualControls = current.manualControls
+            savedProRawCapture = current.rawCaptureEnabled
+            savedProExposureIndex = current.exposureIndex
+        }
+
+        if (current.mode == CameraMode.VIDEO && mode == CameraMode.CINEMATIC) {
+            savedStandardVideoResolution = current.videoResolution
+        }
+
+        val caps = current.capabilities
         val nextVideoResolution =
-            if (mode == CameraMode.CINEMATIC && current.videoResolution.targetFps != 24) {
-                current.capabilities.supportedVideoOptions.firstOrNull {
-                    it == VideoResolutionOption.UHD_24
-                } ?: current.capabilities.supportedVideoOptions.firstOrNull {
-                    it == VideoResolutionOption.FHD_24
-                } ?: current.capabilities.supportedVideoOptions.firstOrNull {
-                    it.targetFps == 24
-                } ?: current.videoResolution
-            } else {
-                current.videoResolution
+            when {
+                mode == CameraMode.CINEMATIC && current.videoResolution.targetFps != 24 -> {
+                    caps.supportedVideoOptions.firstOrNull {
+                        it == VideoResolutionOption.UHD_24
+                    } ?: caps.supportedVideoOptions.firstOrNull {
+                        it == VideoResolutionOption.FHD_24
+                    } ?: caps.supportedVideoOptions.firstOrNull {
+                        it.targetFps == 24
+                    } ?: current.videoResolution
+                }
+                current.mode == CameraMode.CINEMATIC && mode == CameraMode.VIDEO -> {
+                    val savedStd = savedStandardVideoResolution
+                    savedStandardVideoResolution = null
+                    savedStd?.takeIf { it in caps.supportedVideoOptions }
+                        ?: current.appSettings.preferredVideoResolution.takeIf {
+                            it in caps.supportedVideoOptions
+                        }
+                        ?: caps.supportedVideoOptions.firstOrNull {
+                            it.resLabel == "1080P" && it.targetFps == 30
+                        }
+                        ?: current.videoResolution
+                }
+                else -> current.videoResolution
             }
+
+        val nextManualControls =
+            if (mode == CameraMode.PRO) {
+                savedProManualControls.copy(
+                    isoValue = savedProManualControls.isoValue.coerceIn(caps.isoMin, caps.isoMax),
+                    shutterSpeedNs =
+                        savedProManualControls.shutterSpeedNs.coerceIn(
+                            caps.exposureTimeMinNs,
+                            caps.exposureTimeMaxNs,
+                        ),
+                    focusDistanceDiopters =
+                        savedProManualControls.focusDistanceDiopters.coerceIn(
+                            0f,
+                            caps.minFocusDistanceDiopters.coerceAtLeast(0f),
+                        ),
+                    whiteBalance =
+                        if (savedProManualControls.whiteBalance in caps.supportedWhiteBalances) {
+                            savedProManualControls.whiteBalance
+                        } else {
+                            WhiteBalanceMode.AUTO
+                        },
+                )
+            } else {
+                ManualControlsState()
+            }
+        val nextRawCapture =
+            mode == CameraMode.PRO && savedProRawCapture && caps.supportsRawCapture
+        val nextExposureIndex =
+            if (mode == CameraMode.PRO) {
+                savedProExposureIndex.coerceIn(caps.exposureMinIndex, caps.exposureMaxIndex)
+            } else {
+                0
+            }
+
+        if (mode != CameraMode.PHOTO) {
+            livePhotoBuffer.clear()
+        }
+
+        cameraController.applyManualControls(nextManualControls)
+        cameraController.setExposureIndex(nextExposureIndex)
+
         _uiState.update {
             it.copy(
                 mode = mode,
                 videoResolution = nextVideoResolution,
+                manualControls = nextManualControls,
+                rawCaptureEnabled = nextRawCapture,
+                exposureIndex = nextExposureIndex,
+                showExposureSlider = false,
+                focusPoint = null,
                 isFocusLocked = false,
                 focusLockState = FocusLockState.IDLE,
             )
@@ -237,6 +343,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         focusHideJob?.cancel()
         cameraController.zoomController.resetToDefault()
         cameraController.unlockFocus()
+        savedProManualControls = ManualControlsState()
+        savedProRawCapture = false
+        savedProExposureIndex = 0
         _uiState.update {
             it.copy(
                 isFrontCamera = !it.isFrontCamera,
@@ -260,12 +369,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (current.isRecording || current.countdownRemaining > 0) return
         if (current.selectedLensId == lens.cameraId) return
         cameraController.zoomController.resetToDefault()
+        savedProManualControls = ManualControlsState()
+        savedProRawCapture = false
+        savedProExposureIndex = 0
         _uiState.update {
             it.copy(
                 selectedLensId = lens.cameraId,
                 isFrontCamera = lens.isFront,
                 zoomRatio = 1f,
                 selectedPhotoResolution = null,
+                rawCaptureEnabled = false,
+                exposureIndex = 0,
                 manualControls = ManualControlsState(),
             )
         }
@@ -293,6 +407,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         showBanner(if (next) "HDR Photo On" else "HDR Off")
     }
 
+    fun toggleLivePhoto() {
+        val current = _uiState.value
+        if (current.isRecording || current.isCapturing) return
+        val next = !current.isLivePhotoEnabled
+        if (!next) {
+            livePhotoBuffer.clear()
+        }
+        _uiState.update { it.copy(isLivePhotoEnabled = next) }
+        showBanner(if (next) "Live Photo On" else "Live Photo Off")
+    }
+
     fun cycleTimer() {
         val current = _uiState.value
         if (current.isRecording || current.countdownRemaining > 0) return
@@ -301,6 +426,51 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAspectRatio(ratio: AspectRatioOption) {
         _uiState.update { it.copy(aspectRatio = ratio) }
+    }
+
+    fun cycleAspectRatio() {
+        val current = _uiState.value
+        if (current.isRecording || current.isCapturing) return
+        val next = current.aspectRatio.next()
+        if (current.mode.isVideoMode) {
+            selectMode(CameraMode.PHOTO)
+        }
+        _uiState.update { it.copy(aspectRatio = next) }
+        showBanner("Aspect: ${next.label}")
+    }
+
+    fun cycleQuality() {
+        val current = _uiState.value
+        if (current.isRecording) return
+        if (current.mode.isVideoMode) {
+            val supported = current.capabilities.supportedVideoOptions
+            if (supported.isEmpty()) return
+            val idx = supported.indexOf(current.videoResolution)
+            val next = supported[(idx + 1) % supported.size]
+            setVideoResolution(next)
+            showBanner("Quality: ${next.displayText}")
+        } else {
+            val supported = current.capabilities.supportedPhotoResolutions
+            if (supported.isEmpty()) {
+                showBanner("Photo Quality: ${current.appSettings.photoQualityPercent}%")
+                return
+            }
+            val idx = supported.indexOfFirst {
+                it.width == current.selectedPhotoResolution?.width &&
+                    it.height == current.selectedPhotoResolution?.height
+            }.coerceAtLeast(0)
+            val next = supported[(idx + 1) % supported.size]
+            selectPhotoResolution(next)
+        }
+    }
+
+    fun toggleCinematicMode() {
+        val current = _uiState.value
+        if (current.isRecording || current.countdownRemaining > 0) return
+        val target =
+            if (current.mode == CameraMode.CINEMATIC) CameraMode.VIDEO
+            else CameraMode.CINEMATIC
+        selectMode(target)
     }
 
     fun cycleTopFormatBadge() {
@@ -312,7 +482,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val next = supported[(idx + 1) % supported.size]
             setVideoResolution(next)
         } else if (current.mode == CameraMode.PHOTO || current.mode == CameraMode.PRO) {
-            _uiState.update { it.copy(aspectRatio = it.aspectRatio.next()) }
+            val next = current.aspectRatio.next()
+            _uiState.update { it.copy(aspectRatio = next) }
+            showBanner("Aspect: ${next.label}")
         }
     }
 
@@ -342,45 +514,55 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         showBanner(
             when (mode) {
                 VideoStabilizationMode.OFF -> "Stabilization $label"
-                VideoStabilizationMode.STEADY -> "$label Video On"
-                VideoStabilizationMode.HORIZON_LOCK -> "$label Active"
+                VideoStabilizationMode.OIS -> "Optical OIS Active"
+                VideoStabilizationMode.STEADY -> "Electronic $label On"
+                VideoStabilizationMode.GYRO -> "$label Stabilization Active"
             }
         )
     }
 
-    // Pro Manual Controls (Camera2 Interop)
+    // Pro Manual Controls (Camera2 Interop - scoped strictly to PRO mode)
     fun setManualIso(iso: Int) {
+        if (_uiState.value.mode != CameraMode.PRO) return
         val caps = _uiState.value.capabilities
         if (!caps.supportsManualSensor) return
         val clamped = iso.coerceIn(caps.isoMin, caps.isoMax)
         val updated = _uiState.value.manualControls.copy(isIsoAuto = false, isoValue = clamped)
+        savedProManualControls = updated
         _uiState.update { it.copy(manualControls = updated) }
         cameraController.applyManualControls(updated)
     }
 
     fun resetIsoAuto() {
+        if (_uiState.value.mode != CameraMode.PRO) return
         val updated = _uiState.value.manualControls.copy(isIsoAuto = true)
+        savedProManualControls = updated
         _uiState.update { it.copy(manualControls = updated) }
         cameraController.applyManualControls(updated)
     }
 
     fun setManualShutter(shutterNs: Long) {
+        if (_uiState.value.mode != CameraMode.PRO) return
         val caps = _uiState.value.capabilities
         if (!caps.supportsManualSensor) return
         val clamped = shutterNs.coerceIn(caps.exposureTimeMinNs, caps.exposureTimeMaxNs)
         val updated =
             _uiState.value.manualControls.copy(isShutterAuto = false, shutterSpeedNs = clamped)
+        savedProManualControls = updated
         _uiState.update { it.copy(manualControls = updated) }
         cameraController.applyManualControls(updated)
     }
 
     fun resetShutterAuto() {
+        if (_uiState.value.mode != CameraMode.PRO) return
         val updated = _uiState.value.manualControls.copy(isShutterAuto = true)
+        savedProManualControls = updated
         _uiState.update { it.copy(manualControls = updated) }
         cameraController.applyManualControls(updated)
     }
 
     fun setManualFocus(diopters: Float) {
+        if (_uiState.value.mode != CameraMode.PRO) return
         val caps = _uiState.value.capabilities
         if (caps.minFocusDistanceDiopters <= 0f) return
         val clamped = diopters.coerceIn(0f, caps.minFocusDistanceDiopters)
@@ -389,6 +571,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isManualFocus = true,
                 focusDistanceDiopters = clamped,
             )
+        savedProManualControls = updated
         _uiState.update {
             it.copy(
                 manualControls = updated,
@@ -400,20 +583,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resetAutoFocus() {
+        if (_uiState.value.mode != CameraMode.PRO) return
         val updated = _uiState.value.manualControls.copy(isManualFocus = false)
+        savedProManualControls = updated
         _uiState.update { it.copy(manualControls = updated) }
         cameraController.applyManualControls(updated)
     }
 
     fun setWhiteBalance(mode: WhiteBalanceMode) {
+        if (_uiState.value.mode != CameraMode.PRO) return
         if (mode !in _uiState.value.capabilities.supportedWhiteBalances) return
         val updated = _uiState.value.manualControls.copy(whiteBalance = mode)
+        savedProManualControls = updated
         _uiState.update { it.copy(manualControls = updated) }
         cameraController.applyManualControls(updated)
     }
 
     fun resetAllManualControls() {
         val reset = ManualControlsState()
+        if (_uiState.value.mode == CameraMode.PRO) {
+            savedProManualControls = reset
+            savedProExposureIndex = 0
+        }
         _uiState.update { it.copy(manualControls = reset, exposureIndex = 0) }
         cameraController.setExposureIndex(0)
         cameraController.applyManualControls(reset)
@@ -427,8 +618,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleRawCapture() {
         val current = _uiState.value
+        if (current.mode != CameraMode.PRO) return
         if (!current.capabilities.supportsRawCapture || current.isCapturing) return
         val next = !current.rawCaptureEnabled
+        savedProRawCapture = next
         _uiState.update { it.copy(rawCaptureEnabled = next) }
         showBanner(if (next) "RAW DNG Capture On" else "JPEG Capture Mode")
     }
@@ -456,6 +649,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateColorGradingConfig(config: ColorGradingConfig) {
+        _uiState.update {
+            it.copy(
+                isFilterEnabled = true,
+                colorGrading =
+                    config.copy(
+                        tone = config.tone.coerceIn(-1f, 1f),
+                        warmth = config.warmth.coerceIn(-1f, 1f),
+                        saturation = config.saturation.coerceIn(-1f, 1f),
+                        intensity = config.intensity.coerceIn(0f, 1f),
+                        tintIntensity = config.tintIntensity.coerceIn(0f, 1f),
+                        brightness = config.brightness.coerceIn(-1f, 1f),
+                        contrast = config.contrast.coerceIn(-1f, 1f),
+                        tintBalance = config.tintBalance.coerceIn(-1f, 1f),
+                        fade = config.fade.coerceIn(0f, 1f),
+                        redBalance = config.redBalance.coerceIn(-1f, 1f),
+                        greenBalance = config.greenBalance.coerceIn(-1f, 1f),
+                        blueBalance = config.blueBalance.coerceIn(-1f, 1f),
+                    ),
+            )
+        }
+    }
+
     fun updateColorGrading(
         tone: Float = _uiState.value.colorGrading.tone,
         warmth: Float = _uiState.value.colorGrading.warmth,
@@ -464,20 +680,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         tintMode: ColorTintMode = _uiState.value.colorGrading.tintMode,
         tintIntensity: Float = _uiState.value.colorGrading.tintIntensity,
     ) {
-        _uiState.update {
-            it.copy(
-                isFilterEnabled = true,
-                colorGrading =
-                    ColorGradingConfig(
-                        tone = tone.coerceIn(-1f, 1f),
-                        warmth = warmth.coerceIn(-1f, 1f),
-                        saturation = saturation.coerceIn(-1f, 1f),
-                        intensity = intensity.coerceIn(0f, 1f),
-                        tintMode = tintMode,
-                        tintIntensity = tintIntensity.coerceIn(0f, 1f),
-                    ),
+        updateColorGradingConfig(
+            _uiState.value.colorGrading.copy(
+                tone = tone,
+                warmth = warmth,
+                saturation = saturation,
+                intensity = intensity,
+                tintMode = tintMode,
+                tintIntensity = tintIntensity,
             )
-        }
+        )
     }
 
     fun resetColorStyle() {
@@ -535,17 +747,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(drawerSection = DrawerSection.NONE) }
     }
 
-    // State-based Zoom Controls (CameraX ZoomState + Smooth Animation Interactor)
+    // State-based Zoom Controls (CameraX ZoomState + Smooth Choreographer Spring Interactor)
     fun setZoomRatio(ratio: Float) {
         cameraController.zoomController.setZoomRatioImmediate(ratio)
     }
 
-    fun dragZoomBy(dragPx: Float, pixelsPerOctave: Float = 215f): Float {
+    fun onPinchZoomStart() {
+        zoomDialCollapseJob?.cancel()
+        cameraController.zoomController.beginInteraction()
+    }
+
+    fun onPinchZoomEnd() {
+        cameraController.zoomController.endInteraction(viewModelScope)
+        maybeSwitchPhysicalLensForZoom(cameraController.zoomController.state.value.zoomRatio)
+    }
+
+    fun dragZoomBy(dragPx: Float, pixelsPerOctave: Float = 165f): Float {
         zoomDialCollapseJob?.cancel()
         return cameraController.zoomController.dragByOctaveDelta(dragPx, pixelsPerOctave)
     }
 
-    fun flingZoomBy(velocityPxPerSec: Float, pixelsPerOctave: Float = 215f) {
+    fun flingZoomBy(velocityPxPerSec: Float, pixelsPerOctave: Float = 165f) {
         cameraController.zoomController.flingByOctaveVelocity(
             scope = viewModelScope,
             velocityPxPerSec = velocityPxPerSec,
@@ -555,7 +777,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun animateZoomTo(targetRatio: Float) {
-        cameraController.zoomController.animateZoomTo(viewModelScope, targetRatio)
+        cameraController.zoomController.animateZoomTo(viewModelScope, targetRatio) { settled ->
+            maybeSwitchPhysicalLensForZoom(settled)
+        }
         if (_uiState.value.isZoomDialExpanded) {
             scheduleZoomDialAutoCollapse()
         }
@@ -582,8 +806,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onZoomDragEnd() {
-        cameraController.zoomController.endInteraction()
+        cameraController.zoomController.endInteraction(viewModelScope)
+        maybeSwitchPhysicalLensForZoom(cameraController.zoomController.state.value.zoomRatio)
         scheduleZoomDialAutoCollapse()
+    }
+
+    private fun maybeSwitchPhysicalLensForZoom(targetZoom: Float) {
+        val state = _uiState.value
+        val caps = state.capabilities
+        if (state.isFrontCamera || state.isRecording || state.isCapturing) return
+        val ultraId = caps.ultraWideLensId ?: return
+        val wideId = caps.wideLensId ?: return
+        if (ultraId == wideId) return
+
+        val onUltraWide = caps.activeCameraId == ultraId || state.selectedLensId == ultraId
+        if (!onUltraWide && caps.hardwareMinZoomRatio <= 0.72f) {
+            // Logical multi-camera already covers 0.5x natively without switching lenses.
+            return
+        }
+        if (onUltraWide && targetZoom >= 0.96f) {
+            pendingLensTargetZoom = targetZoom
+            _uiState.update { it.copy(selectedLensId = wideId) }
+        } else if (!onUltraWide && targetZoom < 0.92f) {
+            pendingLensTargetZoom = targetZoom
+            _uiState.update { it.copy(selectedLensId = ultraId) }
+        }
     }
 
     private fun scheduleZoomDialAutoCollapse() {
@@ -598,13 +845,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // Tap to focus / AE/AF lock
     fun onViewfinderTap(x: Float, y: Float, width: Float, height: Float) {
         if (width <= 0f || height <= 0f) return
-        if (_uiState.value.manualControls.isManualFocus) return
+        if (_uiState.value.mode == CameraMode.PRO && _uiState.value.manualControls.isManualFocus) return
         triggerFocus(x, y, width, height, lockFocus = false)
     }
 
     fun onViewfinderLongPress(x: Float, y: Float, width: Float, height: Float) {
         if (width <= 0f || height <= 0f) return
-        if (_uiState.value.manualControls.isManualFocus) return
+        if (_uiState.value.mode == CameraMode.PRO && _uiState.value.manualControls.isManualFocus) return
         triggerFocus(x, y, width, height, lockFocus = true)
     }
 
@@ -668,6 +915,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setExposureIndex(index: Int) {
         val caps = _uiState.value.capabilities
         val clamped = index.coerceIn(caps.exposureMinIndex, caps.exposureMaxIndex)
+        if (_uiState.value.mode == CameraMode.PRO) {
+            savedProExposureIndex = clamped
+        }
         cameraController.setExposureIndex(clamped)
         _uiState.update { it.copy(exposureIndex = clamped, showExposureSlider = true) }
         if (_uiState.value.focusPoint != null && !_uiState.value.isFocusLocked) {
@@ -758,6 +1008,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     formatShutterLabel(currentSnapshot.manualControls.shutterSpeedNs)
                 } else null
 
+            val isLiveCapture =
+                currentSnapshot.isLivePhotoEnabled &&
+                    currentSnapshot.mode == CameraMode.PHOTO &&
+                    !currentSnapshot.rawCaptureEnabled
+            val preLiveFrames =
+                if (isLiveCapture) livePhotoBuffer.snapshotFrames()
+                else emptyList()
+
             cameraController.capturePhoto(
                 playShutterSound = currentSnapshot.appSettings.shutterSoundEnabled,
                 saveLocation = currentSnapshot.appSettings.saveLocation,
@@ -765,6 +1023,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     viewModelScope.launch {
                         try {
                             val current = _uiState.value
+                            val postLiveFrames =
+                                if (isLiveCapture) {
+                                    buildList {
+                                        repeat(LivePhotoBuffer.POST_SHUTTER_FRAMES) {
+                                            delay(65L)
+                                            cameraController.capturePreviewBitmap()?.let { add(it) }
+                                        }
+                                    }
+                                } else {
+                                    emptyList<Bitmap>()
+                                }
+                            val liveZoom = cameraController.zoomController.state.value.zoomRatio
+                            val digitalZoomScale =
+                                if (!current.isFrontCamera &&
+                                    liveZoom > current.capabilities.hardwareMaxZoomRatio
+                                ) {
+                                    (liveZoom / current.capabilities.hardwareMaxZoomRatio)
+                                        .coerceIn(1f, 6f)
+                                } else {
+                                    1f
+                                }
                             val result =
                                 mediaRepo.saveCapturedPhoto(
                                     imageProxy = proxy,
@@ -784,6 +1063,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                     saveLocation = current.appSettings.saveLocation,
                                     isoLabel = isoTag,
                                     shutterLabel = shutterTag,
+                                    digitalZoomScale = digitalZoomScale,
+                                    livePreFrames = preLiveFrames,
+                                    livePostFrames = postLiveFrames,
                                 )
                             result
                                 .onSuccess { captured ->
@@ -795,8 +1077,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                         )
                                     }
                                     showBanner(
-                                        getApplication<Application>()
-                                            .getString(R.string.status_saved_photo)
+                                        getApplication<Application>().getString(
+                                            if (captured.isLivePhoto) R.string.status_saved_live_photo
+                                            else R.string.status_saved_photo
+                                        )
                                     )
                                 }
                                 .onFailure { err ->
@@ -954,6 +1238,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     hdrEnabled = current.hdrEnabled,
                     jpegQuality = current.appSettings.photoQualityPercent,
                     saveLocation = current.appSettings.saveLocation,
+                    aspectRatio = current.effectiveAspectRatio,
                 )
                 .onSuccess { captured ->
                     _uiState.update { s ->
@@ -1029,7 +1314,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteMedia(media: CapturedMedia) {
         viewModelScope.launch {
-            val deleted = mediaRepo.deleteMedia(media.uri)
+            val deleted =
+                mediaRepo.deleteMedia(
+                    uri = media.uri,
+                    displayName = media.displayName,
+                    livePhotoFramesDir = media.livePhotoFramesDir,
+                )
             if (deleted) {
                 _uiState.update { state ->
                     val remaining = state.capturedItems.filterNot { it.uri == media.uri }
@@ -1103,6 +1393,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsRepo.setDefaultHdrEnabled(enabled) }
     }
 
+    fun updateGlassStyle(blurLevel: Float, liquidLevel: Float) {
+        val clampedBlur = blurLevel.coerceIn(0f, 1f)
+        val clampedLiquid = liquidLevel.coerceIn(0f, 1f)
+        _uiState.update { state ->
+            state.copy(
+                appSettings =
+                    state.appSettings.copy(
+                        glassBlurLevel = clampedBlur,
+                        glassLiquidLevel = clampedLiquid,
+                    )
+            )
+        }
+        viewModelScope.launch { settingsRepo.setGlassStyle(clampedBlur, clampedLiquid) }
+    }
+
     private fun showBanner(message: String) {
         bannerHideJob?.cancel()
         _uiState.update { it.copy(statusBanner = message) }
@@ -1115,6 +1420,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        livePhotoBuffer.clear()
         cameraController.release()
     }
 }
